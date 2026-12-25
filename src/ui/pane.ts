@@ -1,0 +1,226 @@
+/** One side of the tab: a folder's contents, where it is, and what is selected in it. */
+
+import type { Entry } from '../types.js';
+import { formatDate, formatSize, h, icon, iconButton } from './dom.js';
+import type { IconName } from './dom.js';
+
+/** Rows drawn at first and with each "Show more"; a folder can hold tens of thousands. */
+const PAGE = 400;
+
+export interface PaneAction {
+  icon: IconName;
+  label: string;
+  look?: 'primary' | 'danger';
+  /** Left out for a selection it cannot be used on. */
+  fits?: (selected: Entry[]) => boolean;
+  run: (selected: Entry[]) => void;
+}
+
+export interface PaneOptions {
+  title: string;
+  load: (path: string) => Promise<{ path: string; entries: Entry[] }>;
+  /** Tools beside the path, before Refresh. */
+  tools: HTMLElement[];
+  actions: PaneAction[];
+  /** The folder the path starts at; nothing above it is shown. */
+  top: () => string;
+  topLabel: () => string;
+  onPath?: (path: string) => void;
+  /** Files dropped on the pane; left out where they cannot go. */
+  onDrop?: (files: File[]) => void;
+}
+
+export const isFolder = (entry: Entry): boolean => (entry.targetKind ?? entry.kind) === 'dir';
+
+const HIDDEN_KEY = 'sftp-show-hidden';
+
+export class Pane {
+  readonly element: HTMLElement;
+  path = '';
+  private entries: Entry[] = [];
+  private readonly selected = new Set<string>();
+  private shown = PAGE;
+  private load = 0;
+  private readonly crumbs = h('nav', { class: 'sx-crumbs', 'aria-label': 'Folder' });
+  private readonly list = h('div', { class: 'sx-list', role: 'list' });
+  private readonly bar = h('div', { class: 'sx-selection', hidden: true });
+  private readonly hiddenButton = iconButton('eye', 'Show hidden files', () => this.toggleHidden());
+
+  constructor(private readonly options: PaneOptions) {
+    this.element = h('section', { class: 'sx-pane', 'aria-label': options.title },
+      h('header', { class: 'sx-pane-head' },
+        h('h3', {}, options.title),
+        h('div', { class: 'sx-tools' }, ...options.tools, this.hiddenButton, iconButton('refresh', 'Refresh', () => void this.refresh()))),
+      this.crumbs, this.list, this.bar);
+    if (options.onDrop) this.acceptDrops(options.onDrop);
+    this.hiddenButton.setAttribute('aria-pressed', String(showsHidden()));
+  }
+
+  full(name: string): string { return `${this.path.replace(/\/$/, '')}/${name}`; }
+
+  async open(path: string): Promise<void> {
+    const load = ++this.load;
+    const slow = setTimeout(() => this.list.classList.add('sx-loading'), 150);
+    try {
+      const { path: opened, entries } = await this.options.load(path);
+      if (load !== this.load) return;
+      if (opened !== this.path) {
+        this.selected.clear();
+        this.shown = PAGE;
+        this.list.scrollTop = 0;
+      }
+      this.path = opened;
+      const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+      this.entries = entries.sort((a, b) => Number(isFolder(b)) - Number(isFolder(a)) || names.compare(a.name, b.name));
+      const present = new Set(entries.map(({ name }) => name));
+      for (const name of this.selected) if (!present.has(name)) this.selected.delete(name);
+      this.options.onPath?.(opened);
+      this.draw();
+    } catch (error) {
+      if (load !== this.load) return;
+      this.drawCrumbs(this.path || path);
+      this.list.replaceChildren(h('div', { class: 'sx-empty' },
+        h('p', { role: 'alert' }, error instanceof Error ? error.message : String(error)),
+        h('div', { class: 'sx-actions' },
+          this.path && this.path !== path ? h('button', { type: 'button', class: 'sx-button', onclick: () => void this.open(this.path) }, 'Go back') : null,
+          h('button', { type: 'button', class: 'sx-button', onclick: () => void this.open(path) }, 'Try again'))));
+    } finally {
+      clearTimeout(slow);
+      if (load === this.load) this.list.classList.remove('sx-loading');
+    }
+  }
+
+  refresh(): Promise<void> { return this.open(this.path || this.options.top()); }
+
+  /** Shows a message in place of the list. */
+  say(message: string): void {
+    this.load += 1;
+    this.path = '';
+    this.entries = [];
+    this.selected.clear();
+    this.crumbs.replaceChildren();
+    this.list.replaceChildren(h('div', { class: 'sx-empty' }, h('p', {}, message)));
+    this.drawBar();
+  }
+
+  clearSelection(): void {
+    this.selected.clear();
+    this.draw();
+  }
+
+  redraw(): void { if (this.path) this.draw(); }
+
+  private toggleHidden(): void {
+    try {
+      localStorage.setItem(HIDDEN_KEY, showsHidden() ? '' : '1');
+    } catch { /* private mode */ }
+    this.element.dispatchEvent(new CustomEvent('sx-hidden', { bubbles: true }));
+  }
+
+  private visible(): Entry[] { return showsHidden() ? this.entries : this.entries.filter(({ name }) => !name.startsWith('.')); }
+
+  private draw(): void {
+    this.hiddenButton.setAttribute('aria-pressed', String(showsHidden()));
+    this.drawCrumbs(this.path);
+    const visible = this.visible();
+    const names = new Set(visible.map(({ name }) => name));
+    for (const name of this.selected) if (!names.has(name)) this.selected.delete(name);
+    const rows: HTMLElement[] = visible.slice(0, this.shown).map((entry) => this.row(entry));
+    if (visible.length > this.shown) {
+      rows.push(h('button', {
+        type: 'button', class: 'sx-button sx-more', onclick: () => {
+          this.shown += PAGE;
+          this.draw();
+        },
+      }, `Show more (${visible.length - this.shown} left)`));
+    }
+    if (visible.length === 0) {
+      rows.push(h('div', { class: 'sx-empty' }, h('p', {}, this.entries.length > 0 ? 'Only hidden files here' : 'This folder is empty')));
+    }
+    this.list.replaceChildren(...rows);
+    this.drawBar();
+  }
+
+  private row(entry: Entry): HTMLElement {
+    const folder = isFolder(entry);
+    const toggle = () => {
+      const on = !this.selected.has(entry.name);
+      if (on) this.selected.add(entry.name);
+      else this.selected.delete(entry.name);
+      row.classList.toggle('sx-on', on);
+      check.setAttribute('aria-checked', String(on));
+      this.drawBar();
+    };
+    const isOn = this.selected.has(entry.name);
+    const check = h('button', {
+      type: 'button', class: 'sx-check', role: 'checkbox', 'aria-checked': String(isOn), 'aria-label': `Select ${entry.name}`, onclick: toggle,
+    }, h('span', {}, icon('check')));
+    const row = h('div', { class: `sx-row${isOn ? ' sx-on' : ''}`, role: 'listitem' },
+      check,
+      h('button', {
+        type: 'button', class: 'sx-name', title: entry.name,
+        onclick: folder ? () => void this.open(this.full(entry.name)) : toggle,
+      },
+      h('span', { class: `sx-kind${folder ? ' sx-folder' : ''}` }, icon(folder ? 'folder' : entry.kind === 'link' ? 'link' : 'file')),
+      h('span', { class: 'sx-label' }, entry.name),
+      h('span', { class: 'sx-size' }, folder ? '' : formatSize(entry.size)),
+      h('span', { class: 'sx-date' }, formatDate(entry.mtime))));
+    return row;
+  }
+
+  private drawCrumbs(path: string): void {
+    const top = this.options.top().replace(/\/$/, '');
+    const inside = path.startsWith(`${top}/`) ? path.slice(top.length + 1).split('/').filter(Boolean) : [];
+    const crumb = (label: string, target: string, isLast: boolean) => h('button', {
+      type: 'button', class: 'sx-crumb', 'aria-current': isLast ? 'page' : undefined, onclick: () => void this.open(target),
+    }, label);
+    this.crumbs.replaceChildren(crumb(this.options.topLabel(), top || '/', inside.length === 0));
+    inside.forEach((name, index) => {
+      this.crumbs.append(h('span', { 'aria-hidden': 'true' }, '/'),
+        crumb(name, `${top}/${inside.slice(0, index + 1).join('/')}`, index === inside.length - 1));
+    });
+    this.crumbs.scrollLeft = this.crumbs.scrollWidth;
+  }
+
+  private drawBar(): void {
+    const chosen = this.entries.filter(({ name }) => this.selected.has(name));
+    this.bar.hidden = chosen.length === 0;
+    if (chosen.length === 0) return;
+    this.bar.replaceChildren(
+      iconButton('close', 'Clear selection', () => this.clearSelection()),
+      h('span', { class: 'sx-count', role: 'status' }, `${chosen.length} selected`),
+      ...this.options.actions.filter(({ fits }) => !fits || fits(chosen)).map((action) => h('button', {
+        type: 'button', class: `sx-button ${action.look ? `sx-${action.look}` : ''}`, onclick: () => action.run(chosen), title: action.label,
+      }, icon(action.icon), h('span', {}, action.label))),
+    );
+  }
+
+  private acceptDrops(onDrop: (files: File[]) => void): void {
+    const over = (event: DragEvent, on: boolean) => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.element.classList.toggle('sx-dropping', on);
+    };
+    this.element.addEventListener('dragover', (event) => over(event, true));
+    this.element.addEventListener('dragleave', (event) => {
+      if (!this.element.contains(event.relatedTarget as Node | null)) over(event, false);
+    });
+    this.element.addEventListener('drop', (event) => {
+      over(event, false);
+      // A dropped folder shows up as a file that cannot be read; leave it out.
+      const files = [...(event.dataTransfer?.items ?? [])]
+        .filter((item) => item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory !== true)
+        .map((item) => item.getAsFile()).filter((file): file is File => file !== null);
+      if (files.length > 0) onDrop(files);
+    });
+  }
+}
+
+function showsHidden(): boolean {
+  try {
+    return localStorage.getItem(HIDDEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}

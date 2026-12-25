@@ -1,0 +1,13 @@
+{
+  "name": "sftp",
+  "displayName": "SFTP",
+  "version": "0.1.0",
+  "description": "Browse servers over SFTP and move files between them, your project and your device",
+  "author": "ango-dev",
+  "icon": "icon.svg",
+  "type": "module",
+  "slot": "tab",
+  "entry": "dist/index.js",
+  "server": "dist/server.js",
+  "permissions": []
+}
