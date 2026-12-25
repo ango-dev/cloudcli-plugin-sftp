@@ -84,7 +84,7 @@ const CSS = `
 .sx-transfers { border-top:1px solid var(--sx-border); max-height:34%; overflow-y:auto; overscroll-behavior:contain; flex:none; background:var(--sx-card); }
 .sx-transfers header { display:flex; align-items:center; justify-content:space-between; padding:4px 6px 0 14px; font-weight:600; min-height:var(--sx-tap); }
 .sx-transfers header button { padding:4px 8px; font-weight:400; color:var(--sx-muted); }
-.sx-transfer { padding:6px 6px 8px 14px; }
+.sx-transfer { padding:6px 14px 8px; }
 .sx-transfer-line { display:flex; align-items:center; gap:8px; }
 .sx-transfer-line svg { color:var(--sx-muted); }
 .sx-transfer-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

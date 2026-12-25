@@ -37,6 +37,8 @@ const HIDDEN_KEY = 'sftp-show-hidden';
 export class Pane {
   readonly element: HTMLElement;
   path = '';
+  /** The folder being opened, or open: what a refresh reads, also before the first listing is in. */
+  private wanted = '';
   private entries: Entry[] = [];
   private readonly selected = new Set<string>();
   private shown = PAGE;
@@ -60,6 +62,7 @@ export class Pane {
 
   async open(path: string): Promise<void> {
     const load = ++this.load;
+    this.wanted = path;
     const slow = setTimeout(() => this.list.classList.add('sx-loading'), 150);
     try {
       const { path: opened, entries } = await this.options.load(path);
@@ -90,12 +93,13 @@ export class Pane {
     }
   }
 
-  refresh(): Promise<void> { return this.open(this.path || this.options.top()); }
+  refresh(): Promise<void> { return this.open(this.wanted || this.options.top()); }
 
   /** Shows a message in place of the list. */
   say(message: string): void {
     this.load += 1;
     this.path = '';
+    this.wanted = '';
     this.entries = [];
     this.selected.clear();
     this.crumbs.replaceChildren();
