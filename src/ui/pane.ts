@@ -191,8 +191,9 @@ export class Pane {
     }, label);
     this.crumbs.replaceChildren(crumb(this.options.topLabel(), top || '/', inside.length === 0));
     inside.forEach((name, index) => {
-      this.crumbs.append(h('span', { 'aria-hidden': 'true' }, '/'),
-        crumb(name, `${top}/${inside.slice(0, index + 1).join('/')}`, index === inside.length - 1));
+      // The root is itself written as a slash.
+      if (index > 0 || top !== '') this.crumbs.append(h('span', { 'aria-hidden': 'true' }, '/'));
+      this.crumbs.append(crumb(name, `${top}/${inside.slice(0, index + 1).join('/')}`, index === inside.length - 1));
     });
     this.crumbs.scrollLeft = this.crumbs.scrollWidth;
   }

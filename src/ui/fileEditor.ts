@@ -84,6 +84,7 @@ export async function openFileEditor({ root, ask, serverId, target, draft, onSav
     } catch (error) {
       if (error instanceof RpcError && error.code === 'CHANGED') {
         isSaving = false;
+        show();
         return await resolveChange();
       }
       toast(`Not saved: ${error instanceof Error ? error.message : String(error)}`);

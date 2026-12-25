@@ -40,6 +40,8 @@ const CSS = `
 .sx-where { display:flex; align-items:center; gap:7px; min-width:0; flex:1; font-weight:500; }
 .sx-where svg { color:var(--sx-muted); }
 .sx-where span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sx-narrow .sx-wide-only { display:none; }
+.sx-narrow .sx-wide-only ~ .sx-primary { margin-left:auto; }
 .sx-dot { width:7px; height:7px; border-radius:50%; background:#4f9d3a; flex:none; }
 .sx-lost .sx-dot { background:var(--sx-danger); }
 .sx-switch { display:none; padding:2px; gap:2px; border-radius:var(--sx-radius); background:var(--sx-accent); }
@@ -115,6 +117,7 @@ const CSS = `
 .sx-edit-state { color:var(--sx-muted); font-size:12px; white-space:nowrap; }
 .sx-edit-body { flex:1; min-height:0; }
 .sx-edit .cm-editor { height:100%; background:var(--sx-bg); color:var(--sx-fg); outline:none; }
+.sx-edit .cm-content:focus-visible { outline:none; }
 .sx-edit .cm-scroller { font:13px/1.55 "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; overscroll-behavior:contain; }
 /* Below 16px iOS zooms the page to whatever is being typed in. */
 @media (pointer:coarse) { .sx-edit .cm-scroller, .sx-edit .cm-textfield { font-size:16px !important; } }

@@ -345,11 +345,11 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   }, side === 'project' ? 'Project' : 'Server'));
   /** Where to go, and the two things to do here: upload, or connect to a server instead. */
   const hostBar = (home: string) => [
-    h('div', { class: 'sx-where' }, icon('computer'), h('span', { title: 'The machine CloudCLI runs on' }, session.name)),
-    h('button', { type: 'button', class: 'sx-button', onclick: leave }, icon('server'), h('span', {}, 'Servers')),
+    h('div', { class: 'sx-where sx-wide-only' }, icon('computer'), h('span', { title: 'The machine CloudCLI runs on' }, session.name)),
+    h('button', { type: 'button', class: 'sx-button', onclick: leave }, h('span', { class: 'sx-wide-only' }, icon('server')), h('span', {}, 'Servers')),
     h('button', { type: 'button', class: 'sx-button', onclick: () => void serverPane.open(home) }, 'Home'),
     projectButton,
-    h('button', { type: 'button', class: 'sx-button sx-primary', onclick: () => picker.click() }, icon('upload'), h('span', {}, 'Upload files')),
+    h('button', { type: 'button', class: 'sx-button sx-primary', onclick: () => picker.click() }, icon('upload'), h('span', {}, 'Upload', h('span', { class: 'sx-wide-only' }, ' files'))),
   ];
   const projectButton = h('button', {
     type: 'button', class: 'sx-button', hidden: !project(), onclick: () => void serverPane.open(project()),
