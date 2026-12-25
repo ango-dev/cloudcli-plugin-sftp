@@ -41,7 +41,7 @@ const STALLED_MS = 5 * 60_000;
 
 const attempts = new Map<string, Attempt>();
 const connections = new Map<string, Connection>();
-const tickets = new Map<string, { connectionId: string; path: string; expires: number }>();
+const tickets = new Map<string, { connectionId: string; files: FileSystem; path: string; expires: number }>();
 
 type Input = Record<string, unknown>;
 
@@ -88,7 +88,7 @@ async function readWhole(files: FileSystem, target: string): Promise<Buffer> {
   const info = await files.follow(target);
   if (!info) throw new UserError('It is not there any more', 'GONE');
   if (info.kind !== 'file') throw new UserError('Only files can be opened');
-  if (info.size > MAX_EDIT_BYTES) throw new UserError('It is too large to edit here (over 2 MB). Download it instead.');
+  if (info.size > MAX_EDIT_BYTES) throw new UserError('It is too large to edit here (over 2 MB).', 'TOO_LARGE');
   const file = await files.open(target, 'read');
   try {
     const chunks: Buffer[] = [];
@@ -99,7 +99,7 @@ async function readWhole(files: FileSystem, target: string): Promise<Buffer> {
       if (chunk.length === 0) return Buffer.concat(chunks);
       chunks.push(chunk);
       size += chunk.length;
-      if (size > MAX_EDIT_BYTES) throw new UserError('It is too large to edit here (over 2 MB). Download it instead.');
+      if (size > MAX_EDIT_BYTES) throw new UserError('It is too large to edit here (over 2 MB).', 'TOO_LARGE');
     }
   } finally {
     await file.close().catch(() => undefined);
@@ -162,7 +162,7 @@ const rpcs: Record<string, (input: Input) => Promise<unknown>> = {
       if (data.includes(0)) throw new Error('binary');
       text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
     } catch {
-      throw new UserError('It is not a text file, so it cannot be edited here. Select it to download it.');
+      throw new UserError('It is not a text file.', 'BINARY');
     }
     return { text, hash: hashOf(data) };
   },
@@ -251,13 +251,13 @@ const rpcs: Record<string, (input: Input) => Promise<unknown>> = {
   /** A short-lived link to one file, so that a download needs no connection id in its address. */
   async 'download/ticket'(input) {
     const connection = connectionOf(input);
-    const target = remotePath(input.path);
-    const info = await connection.files.follow(target);
+    const { files, target } = await sideOf(input);
+    const info = await files.follow(target);
     if (info?.kind !== 'file') throw new UserError('Only files can be downloaded');
     for (const [id, { expires }] of tickets) if (expires < Date.now()) tickets.delete(id);
     const ticket = crypto.randomBytes(24).toString('base64url');
-    tickets.set(ticket, { connectionId: connection.id, path: target, expires: Date.now() + TICKET_LIFETIME_MS });
-    return { ticket, size: info.size, name: path.posix.basename(target) };
+    tickets.set(ticket, { connectionId: connection.id, files, path: target, expires: Date.now() + TICKET_LIFETIME_MS });
+    return { ticket, size: info.size, name: files.nameOf(target) };
   },
 };
 
@@ -288,7 +288,7 @@ async function sendDownload(ticketId: string, response: http.ServerResponse): Pr
     const abort = new AbortController();
     const signal = AbortSignal.any([abort.signal, closing]);
     response.on('close', () => abort.abort());
-    const file = await connection.files.open(ticket.path, 'read');
+    const file = await ticket.files.open(ticket.path, 'read');
     try {
       const { size } = await file.info();
       const name = encodeURIComponent(path.posix.basename(ticket.path)).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);

@@ -1,3 +1,9 @@
+import {
+  ArrowLeft, ArrowRight, Check, Code2, Copy, Download, ExternalLink, Eye, EyeOff, FileText, Folder, FolderPlus, Home, Link2, Maximize2, Minimize2,
+  Monitor, Pencil, Plus, RefreshCw, Save, Search, Server, Trash2, Upload, X,
+} from 'lucide';
+import type { IconNode } from 'lucide';
+
 /** Small DOM helpers. Text always goes in as text: file names come from other machines. */
 
 /** Set as attributes: some are boolean properties, for which 'off' would mean on. */
@@ -19,40 +25,28 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
   return element;
 }
 
-const PATHS = {
-  refresh: 'M20 11a8 8 0 10-2.3 6.3M20 5v6h-6',
-  folderPlus: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2zM12 10.5v5M9.5 13h5',
-  folder: 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z',
-  file: 'M6 3h8l4 4v14H6zM14 3v4h4',
-  link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1',
-  eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z',
-  upload: 'M12 15V4M7 9l5-5 5 5M4 15v4a1 1 0 001 1h14a1 1 0 001-1v-4',
-  download: 'M12 4v11M7 10l5 5 5-5M4 15v4a1 1 0 001 1h14a1 1 0 001-1v-4',
-  right: 'M5 12h13M12 6l6 6-6 6',
-  left: 'M19 12H6M12 6l-6 6 6 6',
-  pencil: 'M4 20l1-4L16 5l3 3L8 19z',
-  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
-  close: 'M6 6l12 12M18 6L6 18',
-  plus: 'M12 5v14M5 12h14',
-  check: 'M5 12.5l4.5 4.5L19 7.5',
-  search: 'M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L20 20',
-  filePlus: 'M13 3H6v18h12V8zM13 3v5h5M12 11.5v5M9.5 14h5',
-  computer: 'M4 5h16v11H4zM9 20h6M12 16v4',
-  server: 'M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01',
+const ICONS = {
+  refresh: RefreshCw, folderPlus: FolderPlus, folder: Folder, link: Link2, eye: Eye, eyeOff: EyeOff, code: Code2, upload: Upload, download: Download,
+  right: ArrowRight, left: ArrowLeft, pencil: Pencil, trash: Trash2, close: X, plus: Plus, check: Check, search: Search, filePlus: FileText,
+  computer: Monitor, server: Server, copy: Copy, save: Save, expand: Maximize2, shrink: Minimize2, external: ExternalLink, home: Home,
 } as const;
 
-export type IconName = keyof typeof PATHS;
+export type IconName = keyof typeof ICONS;
 
-export function icon(name: IconName): SVGSVGElement {
+/** Draws a Lucide icon, by the name used here or as its shapes. */
+export function icon(shape: IconName | IconNode, color?: string): SVGSVGElement {
   const NS = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(NS, 'svg');
   for (const [key, value] of Object.entries({
-    viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8',
+    viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2',
     'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
   })) svg.setAttribute(key, value);
-  const line = document.createElementNS(NS, 'path');
-  line.setAttribute('d', PATHS[name]);
-  svg.append(line);
+  if (color) svg.style.color = color;
+  for (const [tag, attributes] of typeof shape === 'string' ? ICONS[shape] : shape) {
+    const part = document.createElementNS(NS, tag);
+    for (const [key, value] of Object.entries(attributes)) part.setAttribute(key, String(value));
+    svg.append(part);
+  }
   return svg;
 }
 
@@ -61,21 +55,28 @@ export function iconButton(name: IconName, label: string, onclick: () => void, p
 }
 
 export function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['kB', 'MB', 'GB', 'TB'];
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let value = bytes;
-  let unit = -1;
-  do {
+  let unit = 0;
+  while (value >= 1023.95 && unit < units.length - 1) {
     value /= 1024;
     unit += 1;
-  } while (value >= 1023.95 && unit < units.length - 1);
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+  }
+  return `${unit === 0 ? value : value.toFixed(1).replace(/\.0$/, '')} ${units[unit]}`;
 }
 
-export function formatDate(time: number): string {
-  const date = new Date(time);
-  const isThisYear = date.getFullYear() === new Date().getFullYear();
-  return date.toLocaleString(undefined, isThisYear
-    ? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
-    : { year: 'numeric', month: 'short', day: 'numeric' });
+/** How long ago, for the last month; the date before that. */
+export function formatAge(time: number): string {
+  const minutes = Math.floor((Date.now() - time) / 60_000);
+  const say = (count: number, unit: string) => `${count} ${unit}${count === 1 ? '' : 's'} ago`;
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 24 * 60) return say(Math.floor(minutes / 60), 'hour');
+  if (minutes < 30 * 24 * 60) return say(Math.floor(minutes / (24 * 60)), 'day');
+  return new Date(time).toLocaleDateString();
 }
+
+/** Permission bits as `ls` writes them. */
+export const formatMode = (mode: number): string => (
+  [...'rwxrwxrwx'].map((letter, index) => ((mode >> (8 - index)) & 1 ? letter : '-')).join('')
+);

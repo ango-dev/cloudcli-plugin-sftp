@@ -4,9 +4,9 @@ import type { ConflictChoice, Transfer } from '../types.js';
 import { showDialog } from './dialog.js';
 import { formatSize, h, icon, iconButton } from './dom.js';
 import type { IconName } from './dom.js';
-import { openFileEditor, readDraft } from './fileEditor.js';
-import type { EditTarget, FileEditor } from './fileEditor.js';
-import { RpcError, downloadToDevice } from './host.js';
+import { openFile, readDraft } from './fileEditor.js';
+import type { EditTarget, FileView } from './fileEditor.js';
+import { RpcError, fetchFile, saveBlob } from './host.js';
 import type { HostApi, Rpc } from './host.js';
 import { Pane, isFolder } from './pane.js';
 import type { PaneAction, Selected } from './pane.js';
@@ -143,13 +143,13 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
 
   // ── Editing ──
 
-  let editor: FileEditor | null = null;
+  let editor: FileView | null = null;
   let isOpening = false;
   const edit = (target: EditTarget, draft: ReturnType<typeof readDraft> = null) => void attempt(async () => {
     if (editor || isOpening) return;
     isOpening = true;
     try {
-      const opened = await openFileEditor({
+      const opened = await openFile({
         root, ask, serverId: session.serverId, target, draft, toast,
         onSaved: () => void (target.side ? projectPane : serverPane).refresh(),
         onClosed: () => { editor = null; },
@@ -234,10 +234,14 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
       for (const { name, path, size } of selected) {
         signal.throwIfAborted();
         try {
-          await downloadToDevice(ask, connectionId, path, signal, (received) => {
-            shown.bytesDone = before + received;
-            device.changed?.();
+          const { blob } = await fetchFile(ask, { path }, {
+            signal,
+            onProgress: (received) => {
+              shown.bytesDone = before + received;
+              device.changed?.();
+            },
           });
+          saveBlob(blob, name);
           shown.filesDone += 1;
         } catch (error) {
           signal.throwIfAborted();
@@ -296,8 +300,22 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
 
   // ── Layout ──
 
+  const projectButton = h('button', {
+    type: 'button', class: 'sx-place', hidden: !project(), title: 'Go to the project folder', onclick: () => void serverPane.open(project()),
+  }, 'Project');
+  /** Where to go from this machine's files, and the upload button. */
+  const hostTools = (home: string) => ({
+    places: [
+      h('button', { type: 'button', class: 'sx-place', title: 'Connect to a server over SFTP', onclick: leave }, 'Servers'),
+      h('button', { type: 'button', class: 'sx-place', title: 'Go to the home folder', onclick: () => void serverPane.open(home) }, 'Home'),
+      projectButton,
+      h('span', { class: 'sx-divider', 'aria-hidden': 'true' }),
+    ],
+    main: h('button', { type: 'button', class: 'sx-button sx-primary', title: 'Upload from this device', onclick: () => picker.click() }, icon('upload'), 'Upload'),
+  });
   const projectPane: Pane = new Pane({
     title: 'This project',
+    icon: 'folder',
     load: (path) => ask('list', { side: 'project', root: project(), path }),
     onOpenFile: ({ path }) => edit({ side: 'project', root: project(), path }),
     tools: [
@@ -310,9 +328,11 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   });
   const serverPane: Pane = new Pane({
     title: session.host ? 'Files on this machine' : session.name,
+    icon: session.host ? 'computer' : 'server',
+    ...(session.host ? hostTools(session.host.home) : {}),
     load: (path) => ask('list', { path }),
     tools: [
-      // Spelled out in the bar above when it is this machine.
+      // A button with a word on it when it is this machine.
       ...(session.host ? [] : [iconButton('upload', 'Upload from this device', () => picker.click())]),
       iconButton('filePlus', session.host ? 'New file' : 'New file on the server', () => void makeFile(() => serverPane, 'server')()),
       iconButton('folderPlus', session.host ? 'New folder' : 'New folder on the server', () => void makeFolder(() => serverPane, 'server')()),
@@ -343,17 +363,6 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
       sides.forEach((button, index) => button.setAttribute('aria-pressed', String((index === 0) === (side === 'project'))));
     },
   }, side === 'project' ? 'Project' : 'Server'));
-  /** Where to go, and the two things to do here: upload, or connect to a server instead. */
-  const hostBar = (home: string) => [
-    h('div', { class: 'sx-where sx-wide-only' }, icon('computer'), h('span', { title: 'The machine CloudCLI runs on' }, session.name)),
-    h('button', { type: 'button', class: 'sx-button', onclick: leave }, h('span', { class: 'sx-wide-only' }, icon('server')), h('span', {}, 'Servers')),
-    h('button', { type: 'button', class: 'sx-button', onclick: () => void serverPane.open(home) }, 'Home'),
-    projectButton,
-    h('button', { type: 'button', class: 'sx-button sx-primary', onclick: () => picker.click() }, icon('upload'), h('span', {}, 'Upload', h('span', { class: 'sx-wide-only' }, ' files'))),
-  ];
-  const projectButton = h('button', {
-    type: 'button', class: 'sx-button', hidden: !project(), onclick: () => void serverPane.open(project()),
-  }, 'Project');
   const notice = h('div', { class: 'sx-notice', role: 'alert', hidden: true },
     h('p', {}, `The connection to ${session.name} was closed.`),
     h('button', { type: 'button', class: 'sx-button sx-primary', onclick: reconnect }, 'Reconnect'));
@@ -368,12 +377,11 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
       },
     }, 'Clear finished')), transferRows);
   const element = h('div', { class: 'sx-root-inner', style: 'display:contents' },
-    h('div', { class: 'sx-top' },
-      ...(session.host ? hostBar(session.host.home) : [
-        h('div', { class: 'sx-where' }, h('span', { class: 'sx-dot' }), h('span', {}, session.name)),
-        h('div', { class: 'sx-switch', role: 'group', 'aria-label': 'Side' }, ...sides),
-        h('button', { type: 'button', class: 'sx-button', onclick: () => void disconnect() }, 'Disconnect'),
-      ])),
+    // This machine needs no bar of its own: its pane's says where it is.
+    session.host ? null : h('div', { class: 'sx-top' },
+      h('div', { class: 'sx-where' }, h('span', { class: 'sx-dot' }), h('span', {}, session.name)),
+      h('div', { class: 'sx-switch', role: 'group', 'aria-label': 'Side' }, ...sides),
+      h('button', { type: 'button', class: 'sx-button', onclick: () => void disconnect() }, 'Disconnect')),
     notice, panes, transferPanel, picker);
 
   // ── Transfers ──

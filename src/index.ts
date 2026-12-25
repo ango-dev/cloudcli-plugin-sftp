@@ -12,8 +12,6 @@ import { injectStyles } from './ui/styles.js';
 /** This browser tab's session, so that a reload or a look at another tab picks it up again. */
 const SESSION_KEY = 'sftp-session';
 const NARROW_PX = 700;
-/** Below this a pane has no room for dates. */
-const TIGHT_PX = 1000;
 
 function readSession(): Session | null {
   try {
@@ -111,7 +109,6 @@ export function mount(container: HTMLElement, api: HostApi): void {
   const measure = new ResizeObserver(([entry]) => {
     const { width } = entry.contentRect;
     root.classList.toggle('sx-narrow', width < NARROW_PX);
-    root.classList.toggle('sx-tight', width < 480 || (width >= NARROW_PX && width < TIGHT_PX));
   });
   measure.observe(root);
 

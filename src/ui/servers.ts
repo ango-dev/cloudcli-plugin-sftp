@@ -45,17 +45,17 @@ export function createServersView(root: HTMLElement, rpc: Rpc, connect: (server:
 
   const card = (server: SavedServer, note: string, tools: HTMLElement[]) => h('div', { class: 'sx-server' },
     h('button', { type: 'button', class: 'sx-server-open', disabled: note !== '', onclick: () => connect(server) },
-      icon('server'), h('div', {}, h('strong', {}, server.name), h('small', {}, note || address(server)))),
+      icon('server'), h('strong', {}, server.name), h('small', { title: note || undefined }, note || address(server))),
     ...tools);
 
   const load = async () => {
     try {
       const { saved, config, user } = await rpc<ServerList>('servers');
       body.replaceChildren(
-        h('div', { class: 'sx-server' }, h('button', { type: 'button', class: 'sx-server-open', onclick: openHost },
-          icon('computer'), h('div', {}, h('strong', {}, 'This machine'), h('small', {}, 'The one CloudCLI runs on; no sign-in')))),
-        h('div', { class: 'sx-servers-head' }, h('h2', {}, 'Servers'),
+        h('div', { class: 'sx-servers-head' }, h('h3', {}, 'Servers'),
           h('button', { type: 'button', class: 'sx-button sx-primary', onclick: () => void edit(null, user) }, icon('plus'), 'Add server')),
+        h('div', { class: 'sx-server' }, h('button', { type: 'button', class: 'sx-server-open', onclick: openHost },
+          icon('computer'), h('strong', {}, 'This machine'), h('small', {}, 'The one CloudCLI runs on; no sign-in'))),
         ...saved.map((server) => card(server, '', [
           iconButton('pencil', `Edit ${server.name}`, () => void edit(server, user)),
           iconButton('trash', `Remove ${server.name}`, () => void remove(server)),

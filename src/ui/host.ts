@@ -70,21 +70,26 @@ export const uploadSocketUrl = (): string => {
 /** Handed to the browser in pieces this large, which it can keep out of the page's memory. */
 const PIECE_BYTES = 16 * 1024 * 1024;
 
+export class TooLargeError extends Error {}
+
 /**
- * Saves a server file on the user's device. It is fetched here rather than
- * opened as a link, which would need CloudCLI's login token in its address and
- * so in the browser's download history.
+ * Fetches a file's contents. It is fetched here rather than opened as a link,
+ * which would need CloudCLI's login token in its address and so in the
+ * browser's history. `limit` refuses larger files before a byte is read.
  */
-export async function downloadToDevice(
-  rpc: Rpc, connectionId: string, path: string, signal: AbortSignal, onProgress: (received: number) => void,
-): Promise<void> {
-  const { ticket, name } = await rpc<{ ticket: string; name: string }>('download/ticket', { connectionId, path });
+export async function fetchFile(
+  rpc: Rpc, target: Record<string, unknown>,
+  { signal, type = 'application/octet-stream', limit = Infinity, onProgress = () => {} }: {
+    signal: AbortSignal; type?: string; limit?: number; onProgress?: (received: number) => void;
+  },
+): Promise<{ blob: Blob; name: string }> {
+  const { ticket, name, size: expected } = await rpc<{ ticket: string; name: string; size: number }>('download/ticket', target);
+  if (expected > limit) throw new TooLargeError('It is too large to show here');
   const response = await fetch(`/api/plugins/sftp/rpc/download/${ticket}`, { headers: { Authorization: `Bearer ${authToken()}` }, signal });
   if (!response.ok || !response.body) {
     const failure = await response.json().catch(() => null) as { message?: string } | null;
     throw new Error(failure?.message ?? 'The download failed');
   }
-  const type = 'application/octet-stream';
   const pieces: Blob[] = [];
   let chunks: BlobPart[] = [];
   let waiting = 0;
@@ -107,7 +112,12 @@ export async function downloadToDevice(
   }
   const size = Number(response.headers.get('content-length'));
   if (size && received !== size) throw new Error('The download was cut off');
-  const url = URL.createObjectURL(new Blob(pieces, { type }));
+  return { blob: new Blob(pieces, { type }), name };
+}
+
+/** Hands contents to the browser to save as a file. */
+export function saveBlob(blob: Blob, name: string): void {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = name;

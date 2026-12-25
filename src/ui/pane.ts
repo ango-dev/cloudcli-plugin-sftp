@@ -1,8 +1,9 @@
 /** One side of the tab: a folder's contents, where it is, and what is selected in it. */
 
 import type { Entry } from '../types.js';
-import { formatDate, formatSize, h, icon, iconButton } from './dom.js';
+import { formatAge, formatMode, formatSize, h, icon, iconButton } from './dom.js';
 import type { IconName } from './dom.js';
+import { fileLook } from './fileIcons.js';
 
 /** Rows drawn at first and with each "Show more"; a folder can hold tens of thousands. */
 const PAGE = 400;
@@ -21,9 +22,14 @@ export interface PaneAction {
 
 export interface PaneOptions {
   title: string;
+  /** In front of the path: whose files these are. */
+  icon: IconName;
   load: (path: string) => Promise<{ path: string; entries: Entry[] }>;
-  /** Tools beside the path, before Refresh. */
+  /** Icon buttons beside the path, before Hidden files and Refresh. */
   tools: HTMLElement[];
+  /** Buttons with a word on them, around those. */
+  places?: HTMLElement[];
+  main?: HTMLElement;
   actions: PaneAction[];
   /** The folder the path starts at; nothing above it is shown. */
   top: () => string;
@@ -48,17 +54,31 @@ export class Pane {
   private readonly selected = new Set<string>();
   private shown = PAGE;
   private load = 0;
+  private query = '';
   private readonly crumbs = h('nav', { class: 'sx-crumbs', 'aria-label': 'Folder' });
   private readonly list = h('div', { class: 'sx-list', role: 'list' });
   private readonly bar = h('div', { class: 'sx-selection', hidden: true });
   private readonly hiddenButton = iconButton('eye', 'Show hidden files', () => this.toggleHidden());
+  private readonly filter = h('input', {
+    type: 'text', placeholder: 'Filter this folder…', 'aria-label': 'Filter this folder', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', autocorrect: 'off',
+    oninput: () => this.setFilter(this.filter.value),
+    onkeydown: (event: KeyboardEvent) => { if (event.key === 'Escape' && this.query) this.setFilter(''); },
+  });
+  private readonly clearFilter = iconButton('close', 'Clear the filter', () => {
+    this.setFilter('');
+    this.filter.focus();
+  }, { hidden: true });
+  private readonly columns = h('div', { class: 'sx-columns', 'aria-hidden': 'true' },
+    h('span', {}, 'Name'), h('span', {}, 'Size'), h('span', {}, 'Modified'), h('span', { class: 'sx-perms' }, 'Permissions'));
 
   constructor(private readonly options: PaneOptions) {
     this.element = h('section', { class: 'sx-pane', 'aria-label': options.title },
       h('header', { class: 'sx-pane-head' },
-        h('h3', {}, options.title),
-        h('div', { class: 'sx-tools' }, ...options.tools, this.hiddenButton, iconButton('refresh', 'Refresh', () => void this.refresh()))),
-      this.crumbs, this.list, this.bar);
+        h('div', { class: 'sx-bar-line' }, this.crumbs,
+          h('div', { class: 'sx-tools' }, ...options.places ?? [], ...options.tools, this.hiddenButton,
+            iconButton('refresh', 'Refresh', () => void this.refresh()), options.main ?? null)),
+        h('div', { class: 'sx-filter' }, icon('search'), this.filter, this.clearFilter)),
+      this.columns, this.list, this.bar);
     if (options.onDrop) this.acceptDrops(options.onDrop);
     this.hiddenButton.setAttribute('aria-pressed', String(showsHidden()));
   }
@@ -77,6 +97,7 @@ export class Pane {
         this.selected.clear();
         this.shown = PAGE;
         this.list.scrollTop = 0;
+        this.showFilter('');
       }
       this.path = opened;
       const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -88,6 +109,7 @@ export class Pane {
     } catch (error) {
       if (load !== this.load) return;
       this.drawCrumbs(this.path || path);
+      this.columns.hidden = true;
       this.list.replaceChildren(h('div', { class: 'sx-empty' },
         h('p', { role: 'alert' }, error instanceof Error ? error.message : String(error)),
         h('div', { class: 'sx-actions' },
@@ -109,6 +131,7 @@ export class Pane {
     this.entries = [];
     this.selected.clear();
     this.crumbs.replaceChildren();
+    this.columns.hidden = true;
     this.list.replaceChildren(h('div', { class: 'sx-empty' }, h('p', {}, message)));
     this.drawBar();
   }
@@ -127,7 +150,23 @@ export class Pane {
     this.element.dispatchEvent(new CustomEvent('sx-hidden', { bubbles: true }));
   }
 
-  private visible(): Entry[] { return showsHidden() ? this.entries : this.entries.filter(({ name }) => !name.startsWith('.')); }
+  private setFilter(query: string): void {
+    this.showFilter(query);
+    this.shown = PAGE;
+    this.draw();
+  }
+
+  private showFilter(query: string): void {
+    this.query = query;
+    if (this.filter.value !== query) this.filter.value = query;
+    this.clearFilter.hidden = query === '';
+  }
+
+  private visible(): Entry[] {
+    const shown = showsHidden() ? this.entries : this.entries.filter(({ name }) => !name.startsWith('.'));
+    const query = this.query.trim().toLowerCase();
+    return query ? shown.filter(({ name }) => name.toLowerCase().includes(query)) : shown;
+  }
 
   private draw(): void {
     this.hiddenButton.setAttribute('aria-pressed', String(showsHidden()));
@@ -145,8 +184,10 @@ export class Pane {
       }, `Show more (${visible.length - this.shown} left)`));
     }
     if (visible.length === 0) {
-      rows.push(h('div', { class: 'sx-empty' }, h('p', {}, this.entries.length > 0 ? 'Only hidden files here' : 'This folder is empty')));
+      rows.push(h('div', { class: 'sx-empty' }, h('p', {}, this.query ? 'Nothing here has that in its name' : this.entries.length > 0 ? 'Only hidden files here' : 'This folder is empty')));
     }
+    this.columns.hidden = visible.length === 0;
+    this.list.classList.toggle('sx-selecting', this.selected.size > 0);
     this.list.replaceChildren(...rows);
     this.drawBar();
   }
@@ -159,6 +200,7 @@ export class Pane {
       else this.selected.delete(entry.name);
       row.classList.toggle('sx-on', on);
       check.setAttribute('aria-checked', String(on));
+      this.list.classList.toggle('sx-selecting', this.selected.size > 0);
       this.drawBar();
     };
     const isOn = this.selected.has(entry.name);
@@ -176,10 +218,12 @@ export class Pane {
           else this.options.onOpenFile({ ...entry, path: this.full(entry.name) });
         },
       },
-      h('span', { class: `sx-kind${folder ? ' sx-folder' : ''}` }, icon(folder ? 'folder' : entry.kind === 'link' ? 'link' : 'file')),
-      h('span', { class: 'sx-label' }, entry.name),
-      h('span', { class: 'sx-size' }, folder ? '' : formatSize(entry.size)),
-      h('span', { class: 'sx-date' }, formatDate(entry.mtime))));
+      h('span', { class: `sx-label${folder ? ' sx-folder' : ''}` },
+        folder ? icon('folder') : entry.targetKind === 'other' ? icon('link') : icon(...fileLook(entry.name)),
+        h('span', {}, entry.name)),
+      h('span', {}, folder ? '' : formatSize(entry.size)),
+      h('span', {}, formatAge(entry.mtime)),
+      h('span', { class: 'sx-perms' }, formatMode(entry.mode))));
     return row;
   }
 
@@ -189,7 +233,7 @@ export class Pane {
     const crumb = (label: string, target: string, isLast: boolean) => h('button', {
       type: 'button', class: 'sx-crumb', 'aria-current': isLast ? 'page' : undefined, onclick: () => void this.open(target),
     }, label);
-    this.crumbs.replaceChildren(crumb(this.options.topLabel(), top || '/', inside.length === 0));
+    this.crumbs.replaceChildren(icon(this.options.icon), crumb(this.options.topLabel(), top || '/', inside.length === 0));
     inside.forEach((name, index) => {
       // The root is itself written as a slash.
       if (index > 0 || top !== '') this.crumbs.append(h('span', { 'aria-hidden': 'true' }, '/'));

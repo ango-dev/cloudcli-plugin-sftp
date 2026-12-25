@@ -1,7 +1,7 @@
 {
   "name": "sftp",
   "displayName": "SFTP",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Upload files to the machine CloudCLI runs on, and move them to and from servers over SFTP",
   "author": "ango-dev",
   "icon": "icon.svg",

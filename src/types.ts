@@ -29,6 +29,8 @@ export interface Entry {
   size: number;
   /** Epoch ms. */
   mtime: number;
+  /** Permission bits. */
+  mode: number;
 }
 
 /** Where a connection attempt stands: finished, or waiting for the user. */

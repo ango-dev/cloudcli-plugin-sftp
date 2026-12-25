@@ -104,7 +104,7 @@ async function describeEntries(
   const links: Entry[] = [];
   for (const { name, info } of found) {
     if (!isPlainName(name)) continue;
-    const entry: Entry = { name, kind: info.kind, size: info.size, mtime: info.mtime };
+    const entry: Entry = { name, kind: info.kind, size: info.size, mtime: info.mtime, mode: info.mode };
     entries.push(entry);
     if (info.kind === 'link') links.push(entry);
   }
