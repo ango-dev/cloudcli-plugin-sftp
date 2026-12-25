@@ -1,9 +1,9 @@
 {
   "name": "cloudcli-plugin-sftp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Browse servers over SFTP and move files between them, your project and your device, in a CloudCLI tab",
+  "description": "Upload files to the machine CloudCLI runs on, and move them to and from servers over SFTP, in a CloudCLI tab",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -19,6 +19,20 @@
   },
   "//dependencies": "Everything `npm run build` needs lives here, not in devDependencies: a CloudCLI running with NODE_ENV=production makes npm skip devDependencies when it installs the plugin.",
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.12",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-yaml": "^6.1.4",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@lezer/highlight": "^1.2.5",
     "esbuild": "^0.25.0",
     "ssh2": "^1.17.0",
     "ws": "^8.18.0"

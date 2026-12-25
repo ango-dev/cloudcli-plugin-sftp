@@ -11,13 +11,13 @@
 
 import crypto from 'node:crypto';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 
-import { Attempt } from './connection.js';
-import type { Connection } from './connection.js';
+import { Attempt, Connection } from './connection.js';
 import { ParallelWriter, readAhead, writeFile } from './copy.js';
 import { UserError, describeError, errorCode } from './errors.js';
 import { LocalFiles, isPlainName, requirePlainName } from './files.js';
@@ -27,7 +27,10 @@ import { deleteServer, findServer, listServers, saveServer } from './servers.js'
 import { findConflicts } from './transfers.js';
 import type { ConnectStep, UploadClientMessage, UploadServerMessage } from './types.js';
 
-const MAX_BODY_BYTES = 1024 * 1024;
+/** Larger is not for editing in a browser. */
+const MAX_EDIT_BYTES = 2 * 1024 * 1024;
+/** Room for such a file written out as JSON. */
+const MAX_BODY_BYTES = 6 * MAX_EDIT_BYTES + 64 * 1024;
 const MAX_ATTEMPTS = 8;
 const MAX_CONNECTIONS = 16;
 const TICKET_LIFETIME_MS = 2 * 60_000;
@@ -41,6 +44,21 @@ const connections = new Map<string, Connection>();
 const tickets = new Map<string, { connectionId: string; path: string; expires: number }>();
 
 type Input = Record<string, unknown>;
+
+/**
+ * The machine this runs on, used like a server but without signing in: made
+ * when first asked for and kept. It reaches what the user CloudCLI runs as
+ * can, which is what CloudCLI's own terminal gives anyone signed in to it.
+ */
+let host: Connection | null = null;
+async function hostConnection(): Promise<Connection> {
+  if (!host) {
+    const files = await LocalFiles.at('/');
+    host = new Connection(os.hostname(), files, os.homedir(), null);
+    connections.set(host.id, host);
+  }
+  return host;
+}
 
 function connectionOf(input: Input): Connection {
   const connection = connections.get(String(input.connectionId ?? ''));
@@ -63,6 +81,31 @@ async function sideOf(input: Input): Promise<{ files: FileSystem; target: string
   return { files: connectionOf(input).files, target: remotePath(input.path) };
 }
 
+const hashOf = (data: Buffer): string => crypto.createHash('sha256').update(data).digest('hex');
+
+/** The contents of a file small enough to edit. */
+async function readWhole(files: FileSystem, target: string): Promise<Buffer> {
+  const info = await files.follow(target);
+  if (!info) throw new UserError('It is not there any more', 'GONE');
+  if (info.kind !== 'file') throw new UserError('Only files can be opened');
+  if (info.size > MAX_EDIT_BYTES) throw new UserError('It is too large to edit here (over 2 MB). Download it instead.');
+  const file = await files.open(target, 'read');
+  try {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    // To its end, whatever its size says: files under /proc say 0.
+    for (;;) {
+      const chunk = await file.read(size, 32 * 1024);
+      if (chunk.length === 0) return Buffer.concat(chunks);
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > MAX_EDIT_BYTES) throw new UserError('It is too large to edit here (over 2 MB). Download it instead.');
+    }
+  } finally {
+    await file.close().catch(() => undefined);
+  }
+}
+
 async function withStep(attempt: Attempt, step: Promise<ConnectStep>): Promise<{ attemptId: string; step: ConnectStep }> {
   return { attemptId: attempt.id, step: await step };
 }
@@ -71,6 +114,14 @@ const rpcs: Record<string, (input: Input) => Promise<unknown>> = {
   servers: () => listServers(),
   'servers/save': (input) => saveServer(input.server),
   'servers/delete': async (input) => { await deleteServer(input.id); },
+
+  /** This machine. Opens in the project when there is one. */
+  async 'connect/host'(input) {
+    const { id, name, home, files } = await hostConnection();
+    const project = typeof input.project === 'string' && input.project.startsWith('/') ? input.project : '';
+    const inProject = project !== '' && (await files.follow(project).catch(() => null))?.kind === 'dir';
+    return { connectionId: id, name, home, path: inProject ? project : home };
+  },
 
   async connect(input) {
     const server = await findServer(input.id);
@@ -89,7 +140,8 @@ const rpcs: Record<string, (input: Input) => Promise<unknown>> = {
   },
   async 'connect/cancel'(input) { attempts.get(String(input.attemptId ?? ''))?.cancel(); },
   async disconnect(input) {
-    await connections.get(String(input.connectionId ?? ''))?.shutDown();
+    const connection = connections.get(String(input.connectionId ?? ''));
+    if (connection !== host) await connection?.shutDown();
   },
 
   async list(input) {
@@ -102,7 +154,49 @@ const rpcs: Record<string, (input: Input) => Promise<unknown>> = {
     if (await files.lookUp(place)) throw new UserError('Something with that name is already there');
     await files.mkdir(place);
   },
-  /** Renaming and deleting are for the server only; the project has the Files tab. */
+  async read(input) {
+    const { files, target } = await sideOf(input);
+    const data = await readWhole(files, target);
+    let text: string;
+    try {
+      if (data.includes(0)) throw new Error('binary');
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+    } catch {
+      throw new UserError('It is not a text file, so it cannot be edited here. Select it to download it.');
+    }
+    return { text, hash: hashOf(data) };
+  },
+  /** Saves over the version that was opened (`hash`), or over whatever is there when that is null. */
+  async write(input) {
+    const { files, target } = await sideOf(input);
+    if (typeof input.text !== 'string') throw new UserError('There is nothing to save');
+    const data = Buffer.from(input.text, 'utf8');
+    if (data.length > MAX_EDIT_BYTES) throw new UserError('It has become too large to save from here (over 2 MB)');
+    if (input.hash !== null) {
+      const now = await readWhole(files, target).catch((error) => {
+        if (errorCode(error) === 'GONE') return null;
+        throw error;
+      });
+      if (!now || hashOf(now) !== input.hash) throw new UserError('It has changed since you opened it', 'CHANGED');
+    }
+    await writeFile(files, target, { mode: 0o644, replace: true }, async (file) => {
+      const writer = new ParallelWriter(file, () => undefined);
+      try {
+        await writer.write(data);
+      } finally {
+        await writer.finish();
+      }
+    });
+    return { hash: hashOf(data) };
+  },
+  async create(input) {
+    const { files, target } = await sideOf(input);
+    const place = files.join(target, requirePlainName(input.name));
+    await writeFile(files, place, { mode: 0o644, replace: false }, async () => undefined);
+    return { path: place };
+  },
+
+  /** On a connection only (this machine's included), not in the project pane beside one. */
   async rename(input) {
     const { files } = connectionOf(input);
     const from = remotePath(input.path);

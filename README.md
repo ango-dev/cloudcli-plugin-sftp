@@ -1,17 +1,27 @@
 # SFTP for CloudCLI
 
-A [CloudCLI](https://github.com/ango-dev/claudecodeui) tab for browsing servers over SFTP and moving files between them, your project and the device you are on.
+A [CloudCLI](https://github.com/ango-dev/claudecodeui) tab for the files of the machine CloudCLI runs on, and of any server you can reach over SFTP.
+
+**This machine**, where the tab opens, with no sign-in:
+
+- **Upload** from an iPad, phone or computer into any folder, with no size limit of its own (on a computer also by dropping files on the list).
+- **Edit** text files in place, or make new ones. If something else changed the file meanwhile, an agent for instance, you are told before it is replaced.
+- Download, rename, delete, and make folders.
+- **Everything is shown,** in every folder: also what the project's `.gitignore` lists and files like `.env`, which CloudCLI's own Files tab leaves out.
+
+**Your servers**, over SFTP:
 
 - **Two panes:** your project on one side, the server on the other. Select files or folders and copy them across. On a phone, or in a narrow window, one pane at a time.
-- **Your device too:** upload from an iPad, phone or computer (on a computer also by dropping files on the server pane), and download files to it.
-- **Copies run on the CloudCLI machine,** so they carry on when you close the page. Each one shows its progress and can be cancelled.
-- **Also on the server:** new folder, rename and delete.
+- Everything above works there too.
+- **Copies between the two run on the CloudCLI machine,** so they carry on when you close the page. Each one shows its progress and can be cancelled.
+
+Tap a file's name to open it, and the box beside it to select it.
 
 ## Install
 
 In CloudCLI, open **Settings > Plugins** and paste this repository's address. It needs Node.js 20 or newer.
 
-## Signing in
+## Signing in to a server
 
 Add a server with its address and user name, or pick one that is already in `~/.ssh/config` on the CloudCLI machine. In this order the plugin tries:
 
@@ -27,6 +37,8 @@ Saved servers and accepted keys are in `~/.claude-code-ui/plugin-data/sftp/`. Un
 
 ## Good to know
 
+- On this machine the tab can do what the user CloudCLI runs as can, in any folder. That is the same reach as CloudCLI's own terminal, so anyone who can sign in to your CloudCLI has it.
+- The editor opens UTF-8 text up to 2 MB. What you typed and did not save is kept while you look at another CloudCLI tab or if the page reloads, until you close the browser tab.
 - **Nothing is replaced without asking.** If a name is taken you choose Replace or Skip. A file that turns up at the destination while a copy is running is left alone, unless you chose Replace.
 - A file is written under a temporary name (`.sftp-….part`) and put in place when it is complete, so a copy that is cancelled or cut off leaves the old file as it was. If the connection drops, that temporary file can stay behind on the server.
 - The exception is a folder where the plugin may change files but not create them. There the old file is written directly, and a copy that is cut off leaves it incomplete; the transfer says so.
@@ -37,7 +49,7 @@ Saved servers and accepted keys are in `~/.claude-code-ui/plugin-data/sftp/`. Un
 - Links to files are copied as files. Links to folders inside a copied folder are skipped.
 - Downloads into the project never follow a link out of it.
 
-Not supported yet: jump hosts (`ProxyJump`), `Include` in the SSH config, ssh-agent, hardware keys, and plain FTP.
+Not supported yet: uploading whole folders from your device, jump hosts (`ProxyJump`), `Include` in the SSH config, ssh-agent, hardware keys, and plain FTP.
 
 ## Development
 

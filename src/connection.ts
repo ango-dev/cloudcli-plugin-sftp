@@ -13,10 +13,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 import ssh2 from 'ssh2';
-import type { AnyAuthMethod, AuthenticationType, Client as SshClient, ParsedKey } from 'ssh2';
+import type { AnyAuthMethod, AuthenticationType, ParsedKey } from 'ssh2';
 
 import { UserError, describeError, isMissing } from './errors.js';
 import { RemoteFiles } from './files.js';
+import type { FileSystem } from './files.js';
 import { acceptKey, fingerprint, judgeKey, keyType, loadKnownKeys } from './hostKeys.js';
 import type { KnownKey } from './hostKeys.js';
 import { expandHome } from './servers.js';
@@ -36,7 +37,7 @@ const PASSWORD_TRIES = 3;
 const IDLE_TIMEOUT_MS = 30 * 60_000;
 const CLEAN_UP_MS = 2_000;
 
-/** One open session. Its id is a secret only the tab that opened it has. */
+/** One open session. Its id is given only to a tab that opened it. */
 export class Connection {
   readonly id = crypto.randomBytes(24).toString('base64url');
   readonly transfers = new Transfers();
@@ -49,9 +50,10 @@ export class Connection {
 
   constructor(
     readonly name: string,
-    readonly files: RemoteFiles,
+    readonly files: FileSystem,
     readonly home: string,
-    private readonly client: SshClient,
+    /** Ends the session underneath; null for this machine's own disk, which has none and never goes idle. */
+    private readonly end: (() => void) | null,
   ) {}
 
   touch(): this {
@@ -60,6 +62,7 @@ export class Connection {
   }
 
   get isIdle(): boolean {
+    if (!this.end) return false;
     if (this.transfers.isBusy || this.streams.size > 0) this.touch();
     return Date.now() - this.lastUsed > IDLE_TIMEOUT_MS;
   }
@@ -91,8 +94,7 @@ export class Connection {
   close(): void {
     this.closing.abort();
     this.transfers.cancelAll();
-    this.files.close();
-    this.client.end();
+    this.end?.();
     this.onClosed();
   }
 }
@@ -219,7 +221,10 @@ export class Attempt {
           const start = wanted ? await files.resolve(wanted).catch(() => home) : home;
           const isFolder = (await files.follow(start))?.kind === 'dir';
           if (this.isOver) return;
-          connection = new Connection(name, files, home, client);
+          connection = new Connection(name, files, home, () => {
+            files.close();
+            client.end();
+          });
           this.onConnected(connection);
           this.end({ type: 'connected', connectionId: connection.id, name, path: isFolder ? start : home });
         })().catch((failure) => this.fail(describeError(failure)));

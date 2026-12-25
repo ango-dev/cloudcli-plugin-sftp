@@ -1,8 +1,8 @@
 {
   "name": "sftp",
   "displayName": "SFTP",
-  "version": "0.1.0",
-  "description": "Browse servers over SFTP and move files between them, your project and your device",
+  "version": "0.2.0",
+  "description": "Upload files to the machine CloudCLI runs on, and move them to and from servers over SFTP",
   "author": "ango-dev",
   "icon": "icon.svg",
   "type": "module",

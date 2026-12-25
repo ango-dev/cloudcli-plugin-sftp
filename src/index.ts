@@ -76,7 +76,21 @@ export function mount(container: HTMLElement, api: HostApi): void {
 
   const showServers = () => {
     writeSession(null);
-    show(createServersView(root, rpc, (server) => void connect(server.id)));
+    show(createServersView(root, rpc, (server) => void connect(server.id), () => void openHost()));
+  };
+
+  /** The machine CloudCLI runs on: where the tab starts. `path` keeps a folder across a restart of the plugin. */
+  const openHost = async (path?: string) => {
+    const project = api.context.project?.path ?? '';
+    try {
+      const { connectionId, name, home, path: start } = await rpc<{ connectionId: string; name: string; home: string; path: string }>('connect/host', { project });
+      if (!isGone) showBrowser({ connectionId, serverId: '', name, path: path ?? start, host: { home, project } });
+    } catch (error) {
+      if (isGone) return;
+      // The list has a way to try again.
+      showServers();
+      toast(error instanceof Error ? error.message : String(error));
+    }
   };
 
   const showBrowser = (session: Session) => {
@@ -88,7 +102,7 @@ export function mount(container: HTMLElement, api: HostApi): void {
         current = changed;
         writeSession(changed);
       },
-      reconnect: () => void connect(session.serverId, current.path),
+      reconnect: () => void (session.host ? openHost(current.path) : connect(session.serverId, current.path)),
       leave: showServers,
     });
     show(element, destroy);
@@ -102,8 +116,9 @@ export function mount(container: HTMLElement, api: HostApi): void {
   measure.observe(root);
 
   const session = readSession();
-  if (session) showBrowser(session);
-  else showServers();
+  const project = api.context.project?.path ?? '';
+  if (session && (!session.host || !project || session.host.project === project)) showBrowser(session);
+  else void openHost();
 
   mounted.set(container, () => {
     isGone = true;

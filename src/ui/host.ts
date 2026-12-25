@@ -41,6 +41,27 @@ const authToken = (): string => {
   }
 };
 
+/** Another module of the plugin. Fetched, since the host wants its login on every request, which an import cannot carry. */
+const assets = new Map<string, Promise<unknown>>();
+export function loadAsset<T>(file: string): Promise<T> {
+  let loaded = assets.get(file);
+  if (!loaded) {
+    loaded = (async () => {
+      const response = await fetch(`/api/plugins/sftp/assets/${file}`, { headers: { Authorization: `Bearer ${authToken()}` } });
+      if (!response.ok) throw new Error('The editor could not be loaded');
+      const url = URL.createObjectURL(new Blob([await response.text()], { type: 'application/javascript' }));
+      try {
+        return await import(/* @vite-ignore */ url) as unknown;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    })();
+    loaded.catch(() => assets.delete(file));
+    assets.set(file, loaded);
+  }
+  return loaded as Promise<T>;
+}
+
 export const uploadSocketUrl = (): string => {
   const token = authToken();
   return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/plugin-ws/sftp${token ? `?token=${encodeURIComponent(token)}` : ''}`;

@@ -14,8 +14,9 @@ const shared = { bundle: true, format: 'esm', legalComments: 'none', logLevel: '
 await Promise.all([
   esbuild.build({
     ...shared,
-    entryPoints: [path.join(root, 'src', 'index.ts')],
-    outfile: path.join(root, 'dist', 'index.js'),
+    // The editor is a file of its own, loaded when it is first needed.
+    entryPoints: { index: path.join(root, 'src', 'index.ts'), editor: path.join(root, 'src', 'ui', 'editor.ts') },
+    outdir: path.join(root, 'dist'),
     platform: 'browser',
     target: ['es2020'],
     minify: true,

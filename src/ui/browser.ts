@@ -4,15 +4,24 @@ import type { ConflictChoice, Transfer } from '../types.js';
 import { showDialog } from './dialog.js';
 import { formatSize, h, icon, iconButton } from './dom.js';
 import type { IconName } from './dom.js';
+import { openFileEditor, readDraft } from './fileEditor.js';
+import type { EditTarget, FileEditor } from './fileEditor.js';
 import { RpcError, downloadToDevice } from './host.js';
 import type { HostApi, Rpc } from './host.js';
 import { Pane, isFolder } from './pane.js';
-import type { Selected } from './pane.js';
+import type { PaneAction, Selected } from './pane.js';
 import { uploadFiles } from './upload.js';
 
 const POLL_MS = 600;
 
-export interface Session { connectionId: string; serverId: string; name: string; path: string }
+export interface Session {
+  connectionId: string;
+  serverId: string;
+  name: string;
+  path: string;
+  /** Set for the machine CloudCLI runs on: one pane, no sign-in, nothing to disconnect. */
+  host?: { home: string; /** The project that was open, to notice another one. */ project: string };
+}
 
 export interface BrowserOptions {
   root: HTMLElement;
@@ -60,6 +69,11 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   const lose = () => {
     if (isLost || isDestroyed) return;
     isLost = true;
+    if (session.host) {
+      // Only CloudCLI or the plugin was restarted; there is nobody to ask.
+      reconnect();
+      return;
+    }
     element.classList.add('sx-lost');
     notice.hidden = false;
   };
@@ -125,6 +139,43 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
       submit: async (_action, { name }) => { await ask('mkdir', { side, root: project(), path, name }); },
     });
     if (result) await target.refresh();
+  };
+
+  // ── Editing ──
+
+  let editor: FileEditor | null = null;
+  let isOpening = false;
+  const edit = (target: EditTarget, draft: ReturnType<typeof readDraft> = null) => void attempt(async () => {
+    if (editor || isOpening) return;
+    isOpening = true;
+    try {
+      const opened = await openFileEditor({
+        root, ask, serverId: session.serverId, target, draft, toast,
+        onSaved: () => void (target.side ? projectPane : serverPane).refresh(),
+        onClosed: () => { editor = null; },
+      });
+      if (isDestroyed) opened.destroy();
+      else editor = opened;
+    } finally {
+      isOpening = false;
+    }
+  });
+
+  const makeFile = (pane: () => Pane, side: 'project' | 'server') => async () => {
+    const target = pane();
+    const { path } = target;
+    if (!path) return;
+    const place = side === 'project' ? { side, root: project() } as const : {};
+    let made = '';
+    const result = await showDialog(root, {
+      title: 'New file',
+      fields: [{ name: 'name', label: 'Name', placeholder: '.env' }],
+      actions: [{ id: 'make', label: 'Create', look: 'primary' }],
+      submit: async (_action, { name }) => { ({ path: made } = await ask<{ path: string }>('create', { ...place, path, name })); },
+    });
+    if (!result) return;
+    void target.refresh();
+    edit({ ...place, path: made });
   };
 
   const rename = async ([entry]: Selected[]) => {
@@ -248,37 +299,61 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   const projectPane: Pane = new Pane({
     title: 'This project',
     load: (path) => ask('list', { side: 'project', root: project(), path }),
-    tools: [iconButton('folderPlus', 'New folder in the project', () => void makeFolder(() => projectPane, 'project')())],
+    onOpenFile: ({ path }) => edit({ side: 'project', root: project(), path }),
+    tools: [
+      iconButton('filePlus', 'New file in the project', () => void makeFile(() => projectPane, 'project')()),
+      iconButton('folderPlus', 'New folder in the project', () => void makeFolder(() => projectPane, 'project')()),
+    ],
     top: project,
     topLabel: () => project().split('/').filter(Boolean).pop() ?? 'Project',
     actions: [{ icon: 'right', label: 'Copy to server', look: 'primary', run: (selected) => copy(projectPane, serverPane, 'toServer')(selected) }],
   });
   const serverPane: Pane = new Pane({
-    title: session.name,
+    title: session.host ? 'Files on this machine' : session.name,
     load: (path) => ask('list', { path }),
     tools: [
-      iconButton('upload', 'Upload from this device', () => picker.click()),
-      iconButton('folderPlus', 'New folder on the server', () => void makeFolder(() => serverPane, 'server')()),
+      // Spelled out in the bar above when it is this machine.
+      ...(session.host ? [] : [iconButton('upload', 'Upload from this device', () => picker.click())]),
+      iconButton('filePlus', session.host ? 'New file' : 'New file on the server', () => void makeFile(() => serverPane, 'server')()),
+      iconButton('folderPlus', session.host ? 'New folder' : 'New folder on the server', () => void makeFolder(() => serverPane, 'server')()),
     ],
     top: () => '/',
     topLabel: () => '/',
-    onPath: (path) => remember({ ...session, path }),
-    onDrop: upload,
+    onOpenFile: ({ path }) => edit({ path }),
+    onPath: (path) => remember({ ...session, path, ...(session.host ? { host: { ...session.host, project: project() } } : {}) }),
+    onDrop: (files, folders) => {
+      if (folders > 0) toast('Folders cannot be uploaded from this device yet, only the files in them');
+      upload(files);
+    },
     actions: [
-      { icon: 'left', label: 'Copy to project', look: 'primary', run: (selected) => copy(serverPane, projectPane, 'toProject')(selected) },
+      ...(session.host ? [] : [{
+        icon: 'left', label: 'Copy to project', look: 'primary', run: (selected) => copy(serverPane, projectPane, 'toProject')(selected),
+      } satisfies PaneAction]),
       { icon: 'download', label: 'Download', fits: (selected) => selected.every((entry) => !isFolder(entry)), run: download },
       { icon: 'pencil', label: 'Rename', fits: (selected) => selected.length === 1, run: (selected) => void rename(selected) },
       { icon: 'trash', label: 'Delete', look: 'danger', run: (selected) => void remove(selected) },
     ],
   });
 
-  const panes = h('div', { class: 'sx-panes', 'data-side': 'server' }, projectPane.element, serverPane.element);
+  const panes = h('div', { class: `sx-panes${session.host ? ' sx-single' : ''}`, 'data-side': 'server' },
+    session.host ? null : projectPane.element, serverPane.element);
   const sides = (['project', 'server'] as const).map((side) => h('button', {
     type: 'button', 'aria-pressed': String(side === 'server'), onclick: () => {
       panes.dataset.side = side;
       sides.forEach((button, index) => button.setAttribute('aria-pressed', String((index === 0) === (side === 'project'))));
     },
   }, side === 'project' ? 'Project' : 'Server'));
+  /** Where to go, and the two things to do here: upload, or connect to a server instead. */
+  const hostBar = (home: string) => [
+    h('div', { class: 'sx-where' }, icon('computer'), h('span', { title: 'The machine CloudCLI runs on' }, session.name)),
+    h('button', { type: 'button', class: 'sx-button', onclick: leave }, icon('server'), h('span', {}, 'Servers')),
+    h('button', { type: 'button', class: 'sx-button', onclick: () => void serverPane.open(home) }, 'Home'),
+    projectButton,
+    h('button', { type: 'button', class: 'sx-button sx-primary', onclick: () => picker.click() }, icon('upload'), h('span', {}, 'Upload files')),
+  ];
+  const projectButton = h('button', {
+    type: 'button', class: 'sx-button', hidden: !project(), onclick: () => void serverPane.open(project()),
+  }, 'Project');
   const notice = h('div', { class: 'sx-notice', role: 'alert', hidden: true },
     h('p', {}, `The connection to ${session.name} was closed.`),
     h('button', { type: 'button', class: 'sx-button sx-primary', onclick: reconnect }, 'Reconnect'));
@@ -294,9 +369,11 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
     }, 'Clear finished')), transferRows);
   const element = h('div', { class: 'sx-root-inner', style: 'display:contents' },
     h('div', { class: 'sx-top' },
-      h('div', { class: 'sx-where' }, h('span', { class: 'sx-dot' }), h('span', {}, session.name)),
-      h('div', { class: 'sx-switch', role: 'group', 'aria-label': 'Side' }, ...sides),
-      h('button', { type: 'button', class: 'sx-button', onclick: () => void disconnect() }, 'Disconnect')),
+      ...(session.host ? hostBar(session.host.home) : [
+        h('div', { class: 'sx-where' }, h('span', { class: 'sx-dot' }), h('span', {}, session.name)),
+        h('div', { class: 'sx-switch', role: 'group', 'aria-label': 'Side' }, ...sides),
+        h('button', { type: 'button', class: 'sx-button', onclick: () => void disconnect() }, 'Disconnect'),
+      ])),
     notice, panes, transferPanel, picker);
 
   // ── Transfers ──
@@ -378,6 +455,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   // ── Start ──
 
   const openProject = () => {
+    if (session.host) return;
     if (project()) void projectPane.open(project());
     else projectPane.say('Open a project to copy files to and from it.');
   };
@@ -385,6 +463,8 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   const stopWatching = api.onContextChange(() => {
     if (project() === shownProject) return;
     shownProject = project();
+    projectButton.hidden = !shownProject;
+    if (session.host && shownProject) void serverPane.open(shownProject);
     openProject();
   });
   const onHidden = () => {
@@ -396,6 +476,8 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   device.ended = (shown) => { if (!isLost && shown.device?.kind === 'upload') void serverPane.refresh(); };
   openProject();
   void serverPane.open(session.path);
+  const draft = readDraft(session.serverId);
+  if (draft) edit(draft.target, draft);
   void poll();
 
   return {
@@ -404,6 +486,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
       isDestroyed = true;
       if (pollTimer) clearTimeout(pollTimer);
       stopWatching();
+      editor?.destroy();
       device.changed = null;
       device.ended = null;
     },

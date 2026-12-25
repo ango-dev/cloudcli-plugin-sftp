@@ -30,7 +30,9 @@ export interface PaneOptions {
   topLabel: () => string;
   onPath?: (path: string) => void;
   /** Files dropped on the pane; left out where they cannot go. */
-  onDrop?: (files: File[]) => void;
+  onDrop?: (files: File[], folders: number) => void;
+  /** A tap on a file's name, while nothing is selected. */
+  onOpenFile: (file: Selected) => void;
 }
 
 export const isFolder = (entry: Entry): boolean => (entry.targetKind ?? entry.kind) === 'dir';
@@ -120,7 +122,7 @@ export class Pane {
 
   private toggleHidden(): void {
     try {
-      localStorage.setItem(HIDDEN_KEY, showsHidden() ? '' : '1');
+      localStorage.setItem(HIDDEN_KEY, showsHidden() ? '0' : '1');
     } catch { /* private mode */ }
     this.element.dispatchEvent(new CustomEvent('sx-hidden', { bubbles: true }));
   }
@@ -167,7 +169,12 @@ export class Pane {
       check,
       h('button', {
         type: 'button', class: 'sx-name', title: entry.name,
-        onclick: folder ? () => void this.open(this.full(entry.name)) : toggle,
+        onclick: () => {
+          if (folder) void this.open(this.full(entry.name));
+          // In the middle of selecting, the whole row selects.
+          else if (this.selected.size > 0) toggle();
+          else this.options.onOpenFile({ ...entry, path: this.full(entry.name) });
+        },
       },
       h('span', { class: `sx-kind${folder ? ' sx-folder' : ''}` }, icon(folder ? 'folder' : entry.kind === 'link' ? 'link' : 'file')),
       h('span', { class: 'sx-label' }, entry.name),
@@ -203,7 +210,7 @@ export class Pane {
     );
   }
 
-  private acceptDrops(onDrop: (files: File[]) => void): void {
+  private acceptDrops(onDrop: (files: File[], folders: number) => void): void {
     const over = (event: DragEvent, on: boolean) => {
       if (!event.dataTransfer?.types.includes('Files')) return;
       event.preventDefault();
@@ -216,19 +223,23 @@ export class Pane {
     });
     this.element.addEventListener('drop', (event) => {
       over(event, false);
-      // A dropped folder shows up as a file that cannot be read; leave it out.
+      // A dropped folder shows up as a file that cannot be read.
       const files = [...(event.dataTransfer?.items ?? [])]
-        .filter((item) => item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory !== true)
+        .filter((item) => item.kind === 'file' && !isDropOfFolder(item))
         .map((item) => item.getAsFile()).filter((file): file is File => file !== null);
-      if (files.length > 0) onDrop(files);
+      const folders = [...(event.dataTransfer?.items ?? [])].filter(isDropOfFolder).length;
+      onDrop(files, folders);
     });
   }
 }
 
+const isDropOfFolder = (item: DataTransferItem): boolean => item.webkitGetAsEntry?.()?.isDirectory === true;
+
+/** Shown unless turned off: `.env` and the like are what CloudCLI's own Files tab leaves out. */
 function showsHidden(): boolean {
   try {
-    return localStorage.getItem(HIDDEN_KEY) === '1';
+    return localStorage.getItem(HIDDEN_KEY) !== '0';
   } catch {
-    return false;
+    return true;
   }
 }

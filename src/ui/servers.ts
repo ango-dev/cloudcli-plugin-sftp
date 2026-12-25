@@ -9,7 +9,7 @@ type ServerList = { saved: SavedServer[]; config: ConfigServer[]; user: string }
 
 const address = ({ user, host, port }: SavedServer): string => `${user}@${host}${port === 22 ? '' : `:${port}`}`;
 
-export function createServersView(root: HTMLElement, rpc: Rpc, connect: (server: SavedServer) => void): HTMLElement {
+export function createServersView(root: HTMLElement, rpc: Rpc, connect: (server: SavedServer) => void, openHost: () => void): HTMLElement {
   const body = h('div', {});
   const view = h('div', { class: 'sx-servers' }, body);
 
@@ -52,6 +52,8 @@ export function createServersView(root: HTMLElement, rpc: Rpc, connect: (server:
     try {
       const { saved, config, user } = await rpc<ServerList>('servers');
       body.replaceChildren(
+        h('div', { class: 'sx-server' }, h('button', { type: 'button', class: 'sx-server-open', onclick: openHost },
+          icon('computer'), h('div', {}, h('strong', {}, 'This machine'), h('small', {}, 'The one CloudCLI runs on; no sign-in')))),
         h('div', { class: 'sx-servers-head' }, h('h2', {}, 'Servers'),
           h('button', { type: 'button', class: 'sx-button sx-primary', onclick: () => void edit(null, user) }, icon('plus'), 'Add server')),
         ...saved.map((server) => card(server, '', [

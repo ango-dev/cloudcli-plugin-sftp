@@ -8,12 +8,14 @@ const CSS = `
   --sx-muted:hsl(var(--muted-foreground, 45 4% 38.8%)); --sx-accent:hsl(var(--accent, 38.8 34.7% 90.4%));
   --sx-border:hsl(var(--border, 30 21.9% 87.5%)); --sx-input:hsl(var(--input, 33.3 20.9% 83.1%));
   --sx-ring:hsl(var(--ring, 15.1 55.6% 52.4%)); --sx-danger:hsl(var(--destructive, 4.1 59.1% 44.1%));
+  --sx-link:hsl(var(--link, 218.4 61.3% 43.5%)); --sx-green:hsl(95 45% 28%);
   --sx-radius:var(--radius, .75rem); --sx-ease:var(--motion-ease, cubic-bezier(.32, .72, 0, 1));
   --sx-row:36px; --sx-tap:32px;
   position:relative; display:flex; flex-direction:column; height:100%; min-height:0; overflow:hidden;
   background:var(--sx-bg); color:var(--sx-fg); font-size:13px; line-height:1.45;
   font-family:Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
+.dark .sx-root { --sx-green:hsl(90 40% 62%); }
 @media (pointer:coarse) { .sx-root { --sx-row:46px; --sx-tap:40px; } }
 .sx-root *, .sx-root *::before { box-sizing:border-box; }
 .sx-root [hidden] { display:none !important; }
@@ -36,6 +38,7 @@ const CSS = `
 
 .sx-top { display:flex; align-items:center; gap:8px; padding:6px 10px; min-height:44px; border-bottom:1px solid var(--sx-border); }
 .sx-where { display:flex; align-items:center; gap:7px; min-width:0; flex:1; font-weight:500; }
+.sx-where svg { color:var(--sx-muted); }
 .sx-where span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sx-dot { width:7px; height:7px; border-radius:50%; background:#4f9d3a; flex:none; }
 .sx-lost .sx-dot { background:var(--sx-danger); }
@@ -48,6 +51,8 @@ const CSS = `
 
 .sx-panes { display:grid; grid-template-columns:1fr 1fr; flex:1; min-height:0; }
 .sx-pane { position:relative; display:flex; flex-direction:column; min-width:0; min-height:0; }
+.sx-panes.sx-single { grid-template-columns:1fr; }
+.sx-single .sx-pane { display:flex !important; }
 .sx-pane + .sx-pane { border-left:1px solid var(--sx-border); }
 .sx-narrow .sx-panes { grid-template-columns:1fr; }
 .sx-narrow .sx-pane { border-left:0 !important; }
@@ -96,7 +101,7 @@ const CSS = `
 
 .sx-servers { flex:1; overflow-y:auto; padding:22px 16px 40px; }
 .sx-servers > div { max-width:620px; margin:0 auto; }
-.sx-servers-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
+.sx-servers-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:22px 0 12px; }
 .sx-servers-head h2 { font-size:17px; font-weight:600; }
 .sx-group { margin:22px 0 8px !important; color:var(--sx-muted); font-size:12px !important; }
 .sx-server { display:flex; align-items:center; margin-bottom:8px; padding-right:6px; border:1px solid var(--sx-border); border-radius:var(--sx-radius); background:var(--sx-card); }
@@ -105,6 +110,22 @@ const CSS = `
 .sx-server-open div { min-width:0; }
 .sx-server-open strong { display:block; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sx-server-open small { display:block; color:var(--sx-muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; }
+
+.sx-edit { position:absolute; inset:0; z-index:5; display:flex; flex-direction:column; background:var(--sx-bg); }
+.sx-edit-state { color:var(--sx-muted); font-size:12px; white-space:nowrap; }
+.sx-edit-body { flex:1; min-height:0; }
+.sx-edit .cm-editor { height:100%; background:var(--sx-bg); color:var(--sx-fg); outline:none; }
+.sx-edit .cm-scroller { font:13px/1.55 "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; overscroll-behavior:contain; }
+/* Below 16px iOS zooms the page to whatever is being typed in. */
+@media (pointer:coarse) { .sx-edit .cm-scroller, .sx-edit .cm-textfield { font-size:16px !important; } }
+.sx-edit .cm-content { caret-color:var(--sx-fg); padding:10px 0 40vh; }
+.sx-edit .cm-gutters { background:var(--sx-bg); color:var(--sx-muted); border:0; }
+.sx-edit .cm-activeLine { background:hsl(var(--accent, 38.8 34.7% 90.4%) / .4); }
+.sx-edit .cm-cursor { border-left-color:var(--sx-fg); }
+.sx-edit .cm-selectionBackground, .sx-edit .cm-focused .cm-selectionBackground { background:hsl(var(--primary, 15 58.5% 41.6%) / .2) !important; }
+.sx-edit .cm-panels { background:var(--sx-card); color:var(--sx-fg); border-color:var(--sx-border); }
+.sx-edit .cm-textfield { background:var(--sx-bg); border:1px solid var(--sx-input); border-radius:6px; }
+.sx-edit .cm-button { background:var(--sx-card) !important; border:1px solid var(--sx-border) !important; border-radius:6px; padding:2px 8px !important; }
 
 .sx-overlay { position:absolute; inset:0; z-index:10; display:flex; overflow-y:auto; padding:16px; background:hsl(0 0% 0% / .42); animation:sx-in 160ms var(--sx-ease); }
 .sx-dialog { display:flex; flex-direction:column; gap:12px; width:100%; max-width:430px; margin:auto; padding:18px; border:1px solid var(--sx-border); border-radius:calc(var(--sx-radius) + 4px); background:var(--sx-card); box-shadow:0 12px 28px -6px hsl(var(--shadow-color, 30 6% 15%) / .25); }

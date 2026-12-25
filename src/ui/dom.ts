@@ -35,6 +35,9 @@ const PATHS = {
   close: 'M6 6l12 12M18 6L6 18',
   plus: 'M12 5v14M5 12h14',
   check: 'M5 12.5l4.5 4.5L19 7.5',
+  search: 'M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L20 20',
+  filePlus: 'M13 3H6v18h12V8zM13 3v5h5M12 11.5v5M9.5 14h5',
+  computer: 'M4 5h16v11H4zM9 20h6M12 16v4',
   server: 'M4 5h16v5H4zM4 14h16v5H4zM7.5 7.5h.01M7.5 16.5h.01',
 } as const;
 

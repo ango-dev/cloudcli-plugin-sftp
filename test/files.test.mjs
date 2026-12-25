@@ -234,6 +234,91 @@ test('a lost connection is reported as such, and a transfer over it ends', { ski
   await waitFor(() => rpc('list', { path: remote }).then(() => false, ({ code }) => code === 'DISCONNECTED'), 'the loss');
 });
 
+/** The plugin on its own: this machine needs no server and no sign-in. */
+async function onHost(t) {
+  const home = temporaryFolder(t);
+  const project = path.join(home, 'project');
+  fs.mkdirSync(project);
+  const plugin = await startPlugin(t, home);
+  const opened = await plugin.rpc('connect/host', { project });
+  return { ...plugin, home, project, opened, rpc: (route, input = {}) => plugin.rpc(route, { connectionId: opened.connectionId, ...input }) };
+}
+
+test('this machine opens without signing in, in the project or else at home, and stays open', async (t) => {
+  const { rpc, home, project, opened } = await onHost(t);
+  assert.deepEqual([opened.name, opened.home, opened.path], [os.hostname(), home, project]);
+  assert.equal((await rpc('connect/host', { project: '/not/there' })).path, home);
+  await rpc('disconnect');
+  write(path.join(project, '.env'), 'A=1');
+  assert.deepEqual((await rpc('list', { path: project })).entries.map(({ name }) => name), ['.env']);
+  assert.ok((await rpc('list', { path: '/' })).entries.length > 0, 'not only the project');
+  await assert.rejects(rpc('remove', { paths: [home] }), /home folder/);
+});
+
+test('an upload lands on this machine, and can be renamed, downloaded and deleted there', async (t) => {
+  const { rpc, port, project, opened } = await onHost(t);
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  t.after(() => socket.terminate());
+  const seen = [];
+  socket.on('message', (data) => seen.push(JSON.parse(String(data)).type));
+  await waitFor(() => seen.includes('hello'));
+  const content = crypto.randomBytes(2 * 1024 * 1024);
+  socket.send(JSON.stringify({ type: 'start', connectionId: opened.connectionId, directory: project, name: 'photo.jpg', size: content.length }));
+  await waitFor(() => seen.includes('ready'));
+  for (let at = 0; at < content.length; at += 256 * 1024) socket.send(content.subarray(at, at + 256 * 1024));
+  socket.send(JSON.stringify({ type: 'end' }));
+  await waitFor(() => seen.includes('done'), 'the upload');
+  assert.ok(read(project, 'photo.jpg').equals(content));
+
+  await rpc('rename', { path: path.join(project, 'photo.jpg'), name: 'cat.jpg' });
+  const { ticket } = await rpc('download/ticket', { path: path.join(project, 'cat.jpg') });
+  assert.ok(Buffer.from(await (await fetch(`http://127.0.0.1:${port}/download/${ticket}`)).arrayBuffer()).equals(content));
+  await rpc('remove', { paths: [path.join(project, 'cat.jpg')] });
+  await waitFor(() => fs.readdirSync(project).length === 0, 'the delete');
+});
+
+test('a file is read, saved with its mode kept, and not saved over a change made meanwhile', async (t) => {
+  const { rpc, project } = await onHost(t);
+  const file = path.join(project, 'run.sh');
+  write(file, '\ufeffecho é\r\n', 0o750);
+  const opened = await rpc('read', { path: file });
+  assert.equal(opened.text, '\ufeffecho é\r\n', 'byte-order mark and line ends are left alone');
+
+  const saved = await rpc('write', { path: file, text: 'echo 2\n', hash: opened.hash });
+  assert.equal(String(read(file)), 'echo 2\n');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o750);
+
+  fs.writeFileSync(file, 'an agent was here');
+  await assert.rejects(rpc('write', { path: file, text: 'mine', hash: saved.hash }), { code: 'CHANGED' });
+  assert.equal(String(read(file)), 'an agent was here');
+  fs.rmSync(file);
+  await assert.rejects(rpc('write', { path: file, text: 'mine', hash: saved.hash }), { code: 'CHANGED' });
+  await rpc('write', { path: file, text: 'mine', hash: null });
+  assert.equal(String(read(file)), 'mine');
+});
+
+test('what is not text, or too large, is not opened; a new file never replaces one', async (t) => {
+  const { rpc, project } = await onHost(t);
+  write(path.join(project, 'image'), Buffer.from([0x89, 0x50, 0, 1]));
+  write(path.join(project, 'latin1'), Buffer.from([0x63, 0xe9]));
+  write(path.join(project, 'big'), Buffer.alloc(2 * 1024 * 1024 + 1, 97));
+  await assert.rejects(rpc('read', { path: path.join(project, 'image') }), /not a text file/);
+  await assert.rejects(rpc('read', { path: path.join(project, 'latin1') }), /not a text file/);
+  await assert.rejects(rpc('read', { path: path.join(project, 'big') }), /too large/);
+  assert.equal((await rpc('create', { path: project, name: '.env' })).path, path.join(project, '.env'));
+  await assert.rejects(rpc('create', { path: project, name: '.env' }), { code: 'EXISTS' });
+  await assert.rejects(rpc('create', { path: project, name: '../x' }), /name cannot be used/);
+});
+
+test('a file on a server is edited the same way', { skip }, async (t) => {
+  const { rpc, remote } = await connected(t);
+  write(path.join(remote, 'site.conf'), 'old', 0o640);
+  const { text, hash } = await rpc('read', { path: path.join(remote, 'site.conf') });
+  assert.equal(text, 'old');
+  await rpc('write', { path: path.join(remote, 'site.conf'), text: 'new', hash });
+  assert.deepEqual([String(read(remote, 'site.conf')), fs.statSync(path.join(remote, 'site.conf')).mode & 0o777], ['new', 0o640]);
+});
+
 test('requests from a web page, and for connections that are not known, are refused', { skip }, async (t) => {
   const { port, remote, rpc } = await connected(t);
   const body = JSON.stringify({});
