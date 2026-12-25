@@ -1,5 +1,7 @@
 # SFTP for CloudCLI
 
+> **Built into [ango-dev's CloudCLI](https://github.com/ango-dev/claudecodeui) now:** open its Files tab and choose *This machine* or *Servers* in the **Project** menu. There you can uninstall this plugin; the servers saved in it are kept. It stays available for other versions of CloudCLI.
+
 A [CloudCLI](https://github.com/ango-dev/claudecodeui) tab for the files of the machine CloudCLI runs on, and of any server you can reach over SFTP.
 
 **This machine**, where the tab opens, with no sign-in:
