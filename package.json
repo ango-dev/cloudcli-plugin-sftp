@@ -5,7 +5,13 @@
   "type": "module",
   "description": "Browse servers over SFTP and move files between them, your project and your device, in a CloudCLI tab",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ango-dev/cloudcli-plugin-sftp.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
