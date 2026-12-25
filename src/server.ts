@@ -3,9 +3,10 @@
  * at /api/plugins/sftp/rpc/…, and uploads from the user's device over
  * /plugin-ws/sftp, since the host passes on nothing but JSON in an RPC.
  *
- * It listens on 127.0.0.1, which other programs of this machine can reach too.
- * So a request that names a connection must know its random id, no endpoint
- * lists those ids, and requests made by a web page are refused.
+ * It listens on 127.0.0.1, which other accounts on this machine and web pages
+ * open on it can reach too, so both are refused (see peer.ts and isFromPage).
+ * Programs of the same user are not: they can read that user's files and keys
+ * anyway. An open connection is used by its random id, which nothing lists.
  */
 
 import crypto from 'node:crypto';
@@ -17,10 +18,11 @@ import type { WebSocket } from 'ws';
 
 import { Attempt } from './connection.js';
 import type { Connection } from './connection.js';
-import { ParallelWriter, readAhead, removeTree, writeFile } from './copy.js';
+import { ParallelWriter, readAhead, writeFile } from './copy.js';
 import { UserError, describeError, errorCode } from './errors.js';
 import { LocalFiles, isPlainName, requirePlainName } from './files.js';
 import type { FileSystem } from './files.js';
+import { isOwnUser } from './peer.js';
 import { deleteServer, findServer, listServers, saveServer } from './servers.js';
 import { findConflicts } from './transfers.js';
 import type { ConnectStep, UploadClientMessage, UploadServerMessage } from './types.js';
@@ -31,6 +33,8 @@ const MAX_CONNECTIONS = 16;
 const TICKET_LIFETIME_MS = 2 * 60_000;
 /** The tab stops sending when this much is not acknowledged; see src/ui/upload.ts. */
 const MAX_UPLOAD_FRAME = 1024 * 1024;
+/** A download nobody is taking any more: the host does not always say that the browser left. */
+const STALLED_MS = 5 * 60_000;
 
 const attempts = new Map<string, Attempt>();
 const connections = new Map<string, Connection>();
@@ -85,7 +89,7 @@ const rpcs: Record<string, (input: Input) => Promise<unknown>> = {
   },
   async 'connect/cancel'(input) { attempts.get(String(input.attemptId ?? ''))?.cancel(); },
   async disconnect(input) {
-    connections.get(String(input.connectionId ?? ''))?.close();
+    await connections.get(String(input.connectionId ?? ''))?.shutDown();
   },
 
   async list(input) {
@@ -112,7 +116,14 @@ const rpcs: Record<string, (input: Input) => Promise<unknown>> = {
         throw new UserError('The home folder and the folders above it are not deleted here');
       }
     }
-    for (const target of targets) await removeTree(connection.files, target);
+    if (targets.length === 0) throw new UserError('Nothing is selected');
+    return connection.transfers.remove(connection.files, targets);
+  },
+
+  /** Which names of an upload from the device are taken, asked about before it starts. */
+  async conflicts(input) {
+    const names = (Array.isArray(input.names) ? input.names : []).map(requirePlainName);
+    return findConflicts(connectionOf(input).files, remotePath(input.directory), names);
   },
 
   /** Answers with the names already there when no choice about them was made. */
@@ -125,14 +136,16 @@ const rpcs: Record<string, (input: Input) => Promise<unknown>> = {
     if (sources.length === 0) throw new UserError('Nothing is selected');
     const [from, to] = toServer ? [project, connection.files] : [connection.files, project];
     const destination = toServer ? remotePath(input.destination) : String(input.destination || project.rootPath);
-    if (sources.some((source) => !isPlainName(source.split(/[\\/]/).pop() ?? ''))) throw new UserError('That cannot be copied');
+    const names = sources.map((source) => from.nameOf(source));
+    if (!names.every(isPlainName)) throw new UserError('That cannot be copied');
     const conflict = input.conflict === 'replace' || input.conflict === 'skip' ? input.conflict : null;
     if (!conflict) {
-      const conflicts = await findConflicts({ to, sources, destination });
+      const conflicts = await findConflicts(to, destination, names);
       if (conflicts.length > 0) return { conflicts };
     }
     return {
-      transfer: connection.transfers.start({
+      transfer: connection.transfers.copy({
+        // With nothing in the way, a file that turns up meanwhile is left alone.
         direction: toServer ? 'toServer' : 'toProject', from, to, sources, destination, conflict: conflict ?? 'skip',
       }),
     };
@@ -177,10 +190,10 @@ async function sendDownload(ticketId: string, response: http.ServerResponse): Pr
   const ticket = tickets.get(ticketId);
   if (!ticket || ticket.expires < Date.now()) throw new UserError('This download link has expired', 'GONE');
   const connection = connectionOf({ connectionId: ticket.connectionId });
-  const abort = new AbortController();
-  response.on('close', () => abort.abort());
-  connection.streams += 1;
-  try {
+  await connection.stream(async (closing) => {
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, closing]);
+    response.on('close', () => abort.abort());
     const file = await connection.files.open(ticket.path, 'read');
     try {
       const { size } = await file.info();
@@ -193,10 +206,14 @@ async function sendDownload(ticketId: string, response: http.ServerResponse): Pr
         'x-content-type-options': 'nosniff',
         'cache-control': 'no-store',
       });
-      for await (const chunk of readAhead(file, size, abort.signal)) {
+      for await (const chunk of readAhead(file, size, signal)) {
+        // Writing after the browser has left asks for a wait that nothing would end.
+        if (response.destroyed) return;
         if (!response.write(chunk)) {
           await new Promise<void>((resolve) => {
+            const stalled = setTimeout(() => response.destroy(), STALLED_MS);
             const go = () => {
+              clearTimeout(stalled);
               response.off('drain', go);
               response.off('close', go);
               resolve();
@@ -210,9 +227,7 @@ async function sendDownload(ticketId: string, response: http.ServerResponse): Pr
     } finally {
       await file.close().catch(() => undefined);
     }
-  } finally {
-    connection.streams -= 1;
-  }
+  });
 }
 
 /** The host sends neither header; a page reaching for this port sends the first, or a name of its own as the second. */
@@ -222,7 +237,7 @@ const isFromPage = (request: http.IncomingMessage): boolean => (
 
 const server = http.createServer((request, response) => {
   void (async () => {
-    if (isFromPage(request)) {
+    if (isFromPage(request) || !await isOwnUser(request.socket)) {
       reply(response, { ok: false, code: 'FORBIDDEN', message: 'Forbidden' }, 403);
       return;
     }
@@ -245,7 +260,9 @@ const server = http.createServer((request, response) => {
       return;
     }
     const code = errorCode(error);
-    reply(response, { ok: false, code: typeof code === 'string' ? code : 'ERROR', message: describeError(error) }, code === 'GONE' ? 410 : 200);
+    // The browser saves what a download answers, so a failed one must look failed.
+    const status = request.method !== 'GET' ? 200 : code === 'GONE' ? 410 : 404;
+    reply(response, { ok: false, code: typeof code === 'string' ? code : 'ERROR', message: describeError(error) }, status);
   });
 });
 
@@ -288,13 +305,9 @@ async function receiveUpload(
   const connection = connectionOf({ connectionId: start.connectionId });
   const { files } = connection;
   const target = files.join(remotePath(start.directory), requirePlainName(start.name));
-  if (start.conflict !== 'replace' && await files.lookUp(target)) {
-    say({ type: 'exists' });
-    return;
-  }
-  connection.streams += 1;
-  try {
-    await writeFile(files, target, 0o644, async (file) => {
+  await connection.stream(async (closing) => {
+    const isClosing = new Promise<null>((resolve) => { closing.addEventListener('abort', () => resolve(null), { once: true }); });
+    await writeFile(files, target, { mode: 0o644, replace: start.conflict === 'replace' }, async (file) => {
       let received = 0;
       const writer = new ParallelWriter(file, (bytes) => {
         received += bytes;
@@ -303,7 +316,7 @@ async function receiveUpload(
       say({ type: 'ready' });
       try {
         for (;;) {
-          const frame = await read();
+          const frame = await Promise.race([read(), isClosing]);
           if (frame === null) throw new UserError('The upload was cut off');
           if (Buffer.isBuffer(frame)) {
             await writer.write(frame);
@@ -319,14 +332,15 @@ async function receiveUpload(
       if (writer.position !== start.size) throw new UserError('The upload is incomplete');
     });
     say({ type: 'done' });
-  } finally {
-    connection.streams -= 1;
-  }
+  });
 }
 
 const sockets = new WebSocketServer({
   server, path: '/ws', maxPayload: MAX_UPLOAD_FRAME,
-  verifyClient: ({ req }: { req: http.IncomingMessage }) => !isFromPage(req),
+  verifyClient: ({ req }: { req: http.IncomingMessage }, answer: (isWelcome: boolean) => void) => {
+    if (isFromPage(req)) answer(false);
+    else void isOwnUser(req.socket).then(answer);
+  },
 });
 sockets.on('connection', (socket) => {
   const read = frameReader(socket);
@@ -345,7 +359,7 @@ sockets.on('connection', (socket) => {
       try {
         await receiveUpload(frame, read, say);
       } catch (error) {
-        say({ type: 'error', message: describeError(error) });
+        say(errorCode(error) === 'EXISTS' ? { type: 'exists' } : { type: 'error', message: describeError(error) });
       }
     }
   })();
@@ -355,16 +369,16 @@ sockets.on('connection', (socket) => {
 
 setInterval(() => {
   for (const connection of [...connections.values()]) {
-    if (connection.isIdle) connection.close();
+    if (connection.isIdle) void connection.shutDown();
   }
 }, 60_000).unref();
 
 const stop = () => {
-  for (const connection of [...connections.values()]) connection.close();
-  process.exit(0);
+  // CloudCLI gives this process five seconds.
+  void Promise.all([...connections.values()].map((connection) => connection.shutDown())).then(() => process.exit(0));
 };
-process.on('SIGTERM', stop);
-process.on('SIGINT', stop);
+process.once('SIGTERM', stop);
+process.once('SIGINT', stop);
 
 server.listen(0, '127.0.0.1', () => {
   const address = server.address();

@@ -4,13 +4,14 @@
  * and deleting are written once against it.
  */
 
+import crypto from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import type { SFTPWrapper, Stats as SftpStats } from 'ssh2';
 
-import { UserError, isMissing } from './errors.js';
+import { UserError, alreadyThere, errorCode, isMissing } from './errors.js';
 import type { Entry, EntryKind } from './types.js';
 
 export interface FileInfo {
@@ -29,12 +30,15 @@ export interface OpenFile {
   read(position: number, length: number): Promise<Buffer>;
   write(data: Buffer, position: number): Promise<void>;
   chmod(mode: number): Promise<void>;
+  chown(uid: number, gid: number): Promise<void>;
   close(): Promise<void>;
 }
 
 export interface FileSystem {
   join(directory: string, name: string): string;
   parent(target: string): string;
+  /** The last part of a path. A backslash is an ordinary character on most servers. */
+  nameOf(target: string): string;
   /** About the entry itself, not what a link points at; null when there is none. */
   lookUp(target: string): Promise<FileInfo | null>;
   /** Like lookUp, but through links. */
@@ -44,7 +48,7 @@ export interface FileSystem {
   mkdir(target: string): Promise<void>;
   removeFile(target: string): Promise<void>;
   removeFolder(target: string): Promise<void>;
-  /** Renames, never over something that exists. */
+  /** Renames, never over something that exists: fails with the code EXISTS. */
   rename(from: string, to: string): Promise<void>;
   /** Renames over whatever file is there. */
   replace(from: string, to: string): Promise<void>;
@@ -112,6 +116,24 @@ async function describeEntries(
   return entries;
 }
 
+/**
+ * Works through items that lead to more items (`add`), `limit` at a time in
+ * all, however deep they go.
+ */
+export async function workThrough<T>(first: T[], limit: number, work: (item: T, add: (item: T) => void) => Promise<void>): Promise<void> {
+  const queue = [...first];
+  const active = new Set<Promise<void>>();
+  while (queue.length > 0 || active.size > 0) {
+    while (queue.length > 0 && active.size < limit) {
+      const task: Promise<void> = work(queue.pop()!, (item) => queue.push(item)).finally(() => active.delete(task));
+      // The first to fail ends the loop; the others must not go unhandled.
+      task.catch(() => undefined);
+      active.add(task);
+    }
+    await Promise.race(active);
+  }
+}
+
 // ── The project's disk ────────────────────────────────────────────────────────
 
 /** Files under one folder of the CloudCLI machine, links out of it refused. */
@@ -127,6 +149,7 @@ export class LocalFiles implements FileSystem {
 
   join(directory: string, name: string): string { return path.join(directory, name); }
   parent(target: string): string { return path.dirname(target); }
+  nameOf(target: string): string { return path.basename(target); }
 
   /** Refuses anything whose real place is outside the root. */
   private async inside(target: string, throughLink: boolean): Promise<string> {
@@ -187,8 +210,18 @@ export class LocalFiles implements FileSystem {
   async removeFolder(target: string): Promise<void> { await fs.rmdir(await this.inside(target, false)); }
 
   async rename(from: string, to: string): Promise<void> {
-    if (await this.lookUp(to)) throw new UserError('Something with that name is already there');
-    await this.replace(from, to);
+    const [source, target] = [await this.inside(from, false), await this.inside(to, false)];
+    try {
+      // Unlike a rename, a second link fails when the name is taken, also by
+      // something written a moment ago.
+      await fs.link(source, target);
+    } catch (error) {
+      if (errorCode(error) === 'EEXIST' || await this.lookUp(to)) throw alreadyThere();
+      // A disk without links.
+      await fs.rename(source, target);
+      return;
+    }
+    await fs.unlink(source);
   }
 
   async replace(from: string, to: string): Promise<void> {
@@ -217,6 +250,7 @@ export class LocalFiles implements FileSystem {
         }
       },
       chmod: (bits) => handle.chmod(bits),
+      chown: (uid, gid) => handle.chown(uid, gid),
       close: () => handle.close(),
     };
   }
@@ -227,6 +261,7 @@ export class LocalFiles implements FileSystem {
 type Callback<T> = (error: Error | null | undefined, value: T) => void;
 
 const SFTP_EOF = 1;
+const MAX_ENTRIES = 100_000;
 
 export class RemoteFiles implements FileSystem {
   /** Requests without an answer yet. The library forgets one sent as the connection drops. */
@@ -265,6 +300,7 @@ export class RemoteFiles implements FileSystem {
 
   join(directory: string, name: string): string { return path.posix.join(directory, name); }
   parent(target: string): string { return path.posix.dirname(target); }
+  nameOf(target: string): string { return path.posix.basename(target); }
 
   private async info(read: (callback: Callback<SftpStats>) => unknown): Promise<FileInfo | null> {
     try {
@@ -281,9 +317,24 @@ export class RemoteFiles implements FileSystem {
   resolve(target: string): Promise<string> { return this.call((done) => this.sftp.realpath(target, done)); }
 
   async list(directory: string): Promise<Entry[]> {
-    const rows = await this.call<{ filename: string; attrs: SftpStats }[]>((done) => (
-      this.sftp.readdir(directory, done as Callback<unknown> as Parameters<SFTPWrapper['readdir']>[1])
-    ));
+    const rows: { filename: string; attrs: SftpStats }[] = [];
+    const handle = await this.call<Buffer>((done) => this.sftp.opendir(directory, done));
+    try {
+      for (;;) {
+        // One answer at a time and only so many, or a server could go on for ever.
+        const part = await this.call<typeof rows>((done) => (
+          this.sftp.readdir(handle, done as Callback<unknown> as Parameters<SFTPWrapper['readdir']>[1])
+        )).catch((error) => {
+          if (errorCode(error) === SFTP_EOF) return null;
+          throw error;
+        });
+        if (!part) break;
+        rows.push(...part);
+        if (rows.length > MAX_ENTRIES) throw new UserError(`There are more than ${MAX_ENTRIES.toLocaleString('en')} files in that folder`);
+      }
+    } finally {
+      await this.call<void>((done) => this.sftp.close(handle, done as Callback<void>)).catch(() => undefined);
+    }
     return describeEntries(this, directory, rows.map(({ filename, attrs }) => ({
       name: filename, info: toInfo(attrs, attrs.mtime * 1000),
     })));
@@ -294,7 +345,7 @@ export class RemoteFiles implements FileSystem {
   async removeFolder(target: string): Promise<void> { await this.call<void>((done) => this.sftp.rmdir(target, done as Callback<void>)); }
 
   async rename(from: string, to: string): Promise<void> {
-    if (await this.lookUp(to)) throw new UserError('Something with that name is already there');
+    if (await this.lookUp(to)) throw alreadyThere();
     await this.call<void>((done) => this.sftp.rename(from, to, done as Callback<void>));
   }
 
@@ -304,8 +355,16 @@ export class RemoteFiles implements FileSystem {
       await this.call<void>((done) => this.sftp.ext_openssh_rename(from, to, done as Callback<void>));
     } catch (error) {
       if (!(error instanceof Error) || !/does not support/i.test(error.message)) throw error;
-      if (await this.lookUp(to)) await this.removeFile(to);
-      await this.call<void>((done) => this.sftp.rename(from, to, done as Callback<void>));
+      // The old file steps aside until the new one is in place.
+      const aside = this.join(this.parent(to), `.sftp-${crypto.randomBytes(6).toString('hex')}.old`);
+      await this.rename(to, aside);
+      try {
+        await this.rename(from, to);
+      } catch (failure) {
+        await this.rename(aside, to);
+        throw failure;
+      }
+      await this.removeFile(aside);
     }
   }
 
@@ -330,6 +389,7 @@ export class RemoteFiles implements FileSystem {
         sftp.write(handle, data, 0, data.length, position, done as Callback<void>)
       )),
       chmod: (bits) => this.call<void>((done) => sftp.fchmod(handle, bits, done as Callback<void>)),
+      chown: (uid, gid) => this.call<void>((done) => sftp.fchown(handle, uid, gid, done as Callback<void>)),
       close: () => this.call<void>((done) => sftp.close(handle, done as Callback<void>)),
     };
   }

@@ -2,7 +2,8 @@
 
 import crypto from 'node:crypto';
 
-import { UserError, isDenied } from './errors.js';
+import { UserError, alreadyThere, isDenied } from './errors.js';
+import { eachLimit } from './files.js';
 import type { FileInfo, FileSystem, OpenFile } from './files.js';
 
 /** What every SFTP server accepts in one request. */
@@ -81,21 +82,21 @@ export class ParallelWriter {
 }
 
 /**
- * Writes a file by way of a temporary one beside it, renamed into place once
+ * Writes a file by way of a temporary one beside it, put in place once
  * complete, so a copy that is cancelled or cut off leaves the old file as it
- * was. A file that is replaced keeps its permissions, and a link stays a link:
- * the file it points at is the one replaced. Where a new file cannot stand in
- * for the old one (no right to create in the folder, or another owner), the
- * old one is written in place.
+ * was. Without `replace`, a name that is taken fails with the code EXISTS,
+ * also when it was taken a moment ago. A replaced file keeps its owner and
+ * permissions, and a link stays a link: the file it points at is replaced.
  */
 export async function writeFile(
   files: FileSystem,
   target: string,
-  mode: number,
+  { mode, replace }: { mode: number; replace: boolean },
   fill: (file: OpenFile) => Promise<void>,
 ): Promise<void> {
   let place = target;
   let existing = await files.lookUp(place);
+  if (existing && !replace) throw alreadyThere();
   if (existing?.kind === 'link') {
     place = await files.resolve(place);
     existing = await files.lookUp(place);
@@ -110,59 +111,87 @@ export async function writeFile(
     file = await files.open(temporary, 'create', existing?.mode ?? mode);
   } catch (error) {
     if (!existing || !isDenied(error)) throw error;
-    await writeInPlace(files, place, fill);
+    // No new files here, so there is nowhere to prepare it.
+    await overwrite(files, place, fill, 'It was cut off, and the old file is now incomplete');
     return;
   }
 
-  let isPlaced = false;
+  let isNeeded = true;
   try {
+    let canReplace = true;
     try {
-      if (existing && !(await matchOwner(file, existing))) {
-        await file.close();
-        await files.removeFile(temporary);
-        isPlaced = true;
-        await writeInPlace(files, place, fill);
-        return;
-      }
+      if (existing) canReplace = await takeAfter(file, existing);
       await fill(file);
     } finally {
-      if (!isPlaced) await file.close();
+      await file.close();
     }
-    if (existing) await files.replace(temporary, place);
-    // Something may have been put there since it was looked up.
-    else await files.rename(temporary, place);
-    isPlaced = true;
+    if (!existing) {
+      await files.rename(temporary, place);
+    } else if (canReplace) {
+      await files.replace(temporary, place);
+    } else {
+      // Another owner's file cannot be swapped for one of ours. The new
+      // contents are complete by now, so this is short and not cancelled.
+      const ready = await files.open(temporary, 'read');
+      try {
+        const { size } = await ready.info();
+        await overwrite(files, place, async (old) => {
+          const writer = new ParallelWriter(old, () => undefined);
+          try {
+            for await (const chunk of readAhead(ready, size, new AbortController().signal)) await writer.write(chunk);
+          } finally {
+            await writer.finish();
+          }
+        }, `The old file is now incomplete; the whole new one is in ${files.nameOf(temporary)}`, () => { isNeeded = false; });
+      } finally {
+        await ready.close().catch(() => undefined);
+      }
+      await files.removeFile(temporary);
+    }
+    isNeeded = false;
   } finally {
-    if (!isPlaced) await files.removeFile(temporary).catch(() => undefined);
+    if (isNeeded) await files.removeFile(temporary).catch(() => undefined);
   }
 }
 
-/** Gives the new file the old one's permissions; false when it belongs to someone else. */
-async function matchOwner(file: OpenFile, existing: FileInfo): Promise<boolean> {
+/** Gives the new file the old one's owner and permissions; false when it may not. */
+async function takeAfter(file: OpenFile, existing: FileInfo): Promise<boolean> {
   const made = await file.info();
-  if (made.uid !== existing.uid || made.gid !== existing.gid) return false;
-  if (made.mode !== existing.mode) await file.chmod(existing.mode);
+  if (made.uid !== existing.uid || made.gid !== existing.gid) {
+    try {
+      await file.chown(existing.uid, existing.gid);
+    } catch {
+      return false;
+    }
+  }
+  if ((await file.info()).mode !== existing.mode) await file.chmod(existing.mode);
   return true;
 }
 
-async function writeInPlace(files: FileSystem, place: string, fill: (file: OpenFile) => Promise<void>): Promise<void> {
+/** Writes over a file directly. Says so when that is left half done. */
+async function overwrite(
+  files: FileSystem, place: string, fill: (file: OpenFile) => Promise<void>, warning: string, onBroken = () => {},
+): Promise<void> {
   const file = await files.open(place, 'overwrite');
   try {
     await fill(file);
+  } catch {
+    onBroken();
+    throw new UserError(warning, 'INCOMPLETE');
   } finally {
-    await file.close();
+    await file.close().catch(() => undefined);
   }
 }
 
 /** Copies one file's contents and permissions. */
 export async function copyFile(
   from: FileSystem, source: string, to: FileSystem, target: string,
-  signal: AbortSignal, onBytes: (bytes: number) => void,
+  { replace, signal, onBytes }: { replace: boolean; signal: AbortSignal; onBytes: (bytes: number) => void },
 ): Promise<void> {
   const reader = await from.open(source, 'read');
   try {
     const { size, mode } = await reader.info();
-    await writeFile(to, target, mode, async (file) => {
+    await writeFile(to, target, { mode, replace }, async (file) => {
       const writer = new ParallelWriter(file, onBytes);
       try {
         for await (const chunk of readAhead(reader, size, signal)) await writer.write(chunk);
@@ -175,14 +204,30 @@ export async function copyFile(
   }
 }
 
-/** Deletes a file, a link (never what it points at) or a folder with everything in it. */
-export async function removeTree(files: FileSystem, target: string): Promise<void> {
+/**
+ * Deletes a file, a link (never what it points at) or a folder with everything
+ * in it, until `signal` says stop.
+ */
+export async function removeTree(files: FileSystem, target: string, signal: AbortSignal, onRemoved: () => void): Promise<void> {
+  signal.throwIfAborted();
   const info = await files.lookUp(target);
-  if (!info) return;
-  if (info.kind !== 'dir') {
+  if (info?.kind === 'dir') await removeFolder(files, target, signal, onRemoved);
+  else if (info) {
     await files.removeFile(target);
-    return;
+    onRemoved();
   }
-  for (const entry of await files.list(target)) await removeTree(files, files.join(target, entry.name));
-  await files.removeFolder(target);
+}
+
+/** Folders one at a time, so that a deep tree is not open in hundreds of places at once. */
+async function removeFolder(files: FileSystem, folder: string, signal: AbortSignal, onRemoved: () => void): Promise<void> {
+  const entries = await files.list(folder);
+  await eachLimit(entries.filter(({ kind }) => kind !== 'dir'), 8, async ({ name }) => {
+    signal.throwIfAborted();
+    await files.removeFile(files.join(folder, name));
+    onRemoved();
+  });
+  for (const { name, kind } of entries) if (kind === 'dir') await removeFolder(files, files.join(folder, name), signal, onRemoved);
+  signal.throwIfAborted();
+  await files.removeFolder(folder);
+  onRemoved();
 }

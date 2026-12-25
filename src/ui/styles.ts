@@ -108,9 +108,10 @@ const CSS = `
 
 .sx-overlay { position:absolute; inset:0; z-index:10; display:flex; overflow-y:auto; padding:16px; background:hsl(0 0% 0% / .42); animation:sx-in 160ms var(--sx-ease); }
 .sx-dialog { display:flex; flex-direction:column; gap:12px; width:100%; max-width:430px; margin:auto; padding:18px; border:1px solid var(--sx-border); border-radius:calc(var(--sx-radius) + 4px); background:var(--sx-card); box-shadow:0 12px 28px -6px hsl(var(--shadow-color, 30 6% 15%) / .25); }
+.sx-dialog:focus { outline:none; }
 .sx-dialog h2 { font-size:15px; font-weight:600; overflow-wrap:anywhere; }
 .sx-dialog p { color:var(--sx-muted); overflow-wrap:anywhere; }
-.sx-dialog code { display:block; padding:8px 10px; border-radius:calc(var(--sx-radius) - 2px); background:var(--sx-accent); color:var(--sx-fg); font:12px/1.5 "Geist Mono", ui-monospace, monospace; overflow-wrap:anywhere; user-select:text; }
+.sx-dialog code { display:block; padding:8px 10px; border-radius:calc(var(--sx-radius) - 2px); background:var(--sx-accent); color:var(--sx-fg); font:12px/1.5 "Geist Mono", ui-monospace, monospace; overflow-wrap:anywhere; user-select:text; white-space:pre-line; }
 .sx-field { display:flex; flex-direction:column; gap:4px; }
 .sx-field > span { font-weight:500; }
 .sx-field small { color:var(--sx-muted); }

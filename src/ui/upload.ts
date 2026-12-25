@@ -14,8 +14,8 @@ export interface UploadRequest {
   signal: AbortSignal;
   onProgress: (file: File, sent: number) => void;
   onFileDone: (file: File, outcome: 'done' | 'skipped' | { message: string }) => void;
-  /** Asked when a name is taken. */
-  onExists: (name: string) => Promise<ConflictChoice>;
+  /** For names that are taken; one taken since the user was asked is skipped. */
+  conflict: ConflictChoice;
 }
 
 export async function uploadFiles(request: UploadRequest): Promise<void> {
@@ -57,18 +57,15 @@ export async function uploadFiles(request: UploadRequest): Promise<void> {
     return messages.shift()!;
   };
 
-  const sendOne = async (file: File, conflict?: ConflictChoice): Promise<'done' | 'skipped'> => {
+  const sendOne = async (file: File): Promise<'done' | 'skipped'> => {
     acknowledged = 0;
     onAck = () => request.onProgress(file, acknowledged);
     say({
-      type: 'start', connectionId: request.connectionId, directory: request.directory, name: file.name, size: file.size, conflict,
+      type: 'start', connectionId: request.connectionId, directory: request.directory, name: file.name, size: file.size,
+      conflict: request.conflict,
     });
     const first = await next();
-    if (first.type === 'exists') {
-      if (conflict || await request.onExists(file.name) === 'skip') return 'skipped';
-      check();
-      return sendOne(file, 'replace');
-    }
+    if (first.type === 'exists') return 'skipped';
     if (first.type === 'error') throw new Error(first.message);
     for (let position = 0; position < file.size;) {
       check();
@@ -77,13 +74,21 @@ export async function uploadFiles(request: UploadRequest): Promise<void> {
         await changed();
         continue;
       }
-      const part = await file.slice(position, position + FRAME_BYTES).arrayBuffer();
+      const part = await file.slice(position, position + FRAME_BYTES).arrayBuffer().catch(() => null);
+      if (!part) {
+        // End this one on the server too, or its answer is taken for the next file's.
+        check();
+        say({ type: 'cancel' });
+        await next();
+        throw new Error('This device could not read the file');
+      }
       check();
       socket.send(part);
       position += part.byteLength;
     }
     if (messages.length === 0) say({ type: 'end' });
     const last = await next();
+    if (last.type === 'exists') return 'skipped';
     if (last.type === 'error') throw new Error(last.message);
     return 'done';
   };

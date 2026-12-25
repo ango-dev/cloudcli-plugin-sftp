@@ -7,13 +7,16 @@ import type { IconName } from './dom.js';
 /** Rows drawn at first and with each "Show more"; a folder can hold tens of thousands. */
 const PAGE = 400;
 
+/** A selected entry with its full path, taken when the action was chosen: the pane may show another folder a moment later. */
+export type Selected = Entry & { path: string };
+
 export interface PaneAction {
   icon: IconName;
   label: string;
   look?: 'primary' | 'danger';
   /** Left out for a selection it cannot be used on. */
   fits?: (selected: Entry[]) => boolean;
-  run: (selected: Entry[]) => void;
+  run: (selected: Selected[]) => void;
 }
 
 export interface PaneOptions {
@@ -63,6 +66,7 @@ export class Pane {
   async open(path: string): Promise<void> {
     const load = ++this.load;
     this.wanted = path;
+    if (this.path && path !== this.path && this.selected.size > 0) this.clearSelection();
     const slow = setTimeout(() => this.list.classList.add('sx-loading'), 150);
     try {
       const { path: opened, entries } = await this.options.load(path);
@@ -194,7 +198,7 @@ export class Pane {
       iconButton('close', 'Clear selection', () => this.clearSelection()),
       h('span', { class: 'sx-count', role: 'status' }, `${chosen.length} selected`),
       ...this.options.actions.filter(({ fits }) => !fits || fits(chosen)).map((action) => h('button', {
-        type: 'button', class: `sx-button ${action.look ? `sx-${action.look}` : ''}`, onclick: () => action.run(chosen), title: action.label,
+        type: 'button', class: `sx-button ${action.look ? `sx-${action.look}` : ''}`, onclick: () => action.run(chosen.map((entry) => ({ ...entry, path: this.full(entry.name) }))), title: action.label,
       }, icon(action.icon), h('span', {}, action.label))),
     );
   }

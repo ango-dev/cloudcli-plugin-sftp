@@ -1,5 +1,8 @@
 /** Small DOM helpers. Text always goes in as text: file names come from other machines. */
 
+/** Set as attributes: some are boolean properties, for which 'off' would mean on. */
+const AS_ATTRIBUTE = new Set(['autocorrect', 'autocapitalize', 'spellcheck', 'autocomplete']);
+
 type Child = Node | string | null | undefined | false;
 type Props = Record<string, unknown>;
 
@@ -9,7 +12,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
     if (value === undefined || value === null || value === false) continue;
     if (key.startsWith('on')) element.addEventListener(key.slice(2), value as EventListener);
     else if (key === 'class') element.className = String(value);
-    else if (key in element && key !== 'list' && !key.includes('-')) (element as unknown as Props)[key] = value;
+    else if (key in element && !AS_ATTRIBUTE.has(key) && !key.includes('-')) (element as unknown as Props)[key] = value;
     else element.setAttribute(key, String(value));
   }
   for (const child of children) if (child) element.append(child);

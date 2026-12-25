@@ -123,17 +123,21 @@ async function answerStep(root: HTMLElement, step: ConnectStep): Promise<Record<
   return null;
 }
 
-/** Signs in; null when the user gives up. Throws with the reason when it does not work. */
-export async function signIn(root: HTMLElement, rpc: Rpc, serverId: string): Promise<Extract<ConnectStep, { type: 'connected' }> | null> {
+/** Signs in; null when the user gives up or `isGone` says the tab has. Throws with the reason when it does not work. */
+export async function signIn(root: HTMLElement, rpc: Rpc, serverId: string, isGone: () => boolean): Promise<Extract<ConnectStep, { type: 'connected' }> | null> {
   let { attemptId, step } = await rpc<{ attemptId: string; step: ConnectStep }>('connect', { id: serverId });
   while (step.type !== 'connected') {
     if (step.type === 'failed') throw new Error(step.message);
-    const answer = await answerStep(root, step);
+    const answer = isGone() ? null : await answerStep(root, step);
     if (!answer) {
       void rpc('connect/cancel', { attemptId }).catch(() => undefined);
       return null;
     }
     ({ step } = await rpc<{ attemptId: string; step: ConnectStep }>('connect/answer', { ...answer, attemptId }));
+  }
+  if (isGone()) {
+    void rpc('disconnect', { connectionId: step.connectionId }).catch(() => undefined);
+    return null;
   }
   return step;
 }

@@ -34,6 +34,7 @@ const ANSWER_TIMEOUT_MS = 110_000;
 const PASSWORD_TRIES = 3;
 /** A connection nobody has used, with nothing being copied. */
 const IDLE_TIMEOUT_MS = 30 * 60_000;
+const CLEAN_UP_MS = 2_000;
 
 /** One open session. Its id is a secret only the tab that opened it has. */
 export class Connection {
@@ -41,7 +42,8 @@ export class Connection {
   readonly transfers = new Transfers();
   private lastUsed = Date.now();
   /** Uploads and downloads of the user's device, which the transfer list does not hold. */
-  streams = 0;
+  private readonly streams = new Set<Promise<unknown>>();
+  private readonly closing = new AbortController();
   /** Set by the server, which forgets the connection. */
   onClosed: () => void = () => undefined;
 
@@ -58,11 +60,36 @@ export class Connection {
   }
 
   get isIdle(): boolean {
-    if (this.transfers.isBusy || this.streams > 0) this.touch();
+    if (this.transfers.isBusy || this.streams.size > 0) this.touch();
     return Date.now() - this.lastUsed > IDLE_TIMEOUT_MS;
   }
 
+  /** Runs an upload or download of the device, told to stop when the connection is being closed. */
+  async stream<T>(work: (closing: AbortSignal) => Promise<T>): Promise<T> {
+    const running = work(this.closing.signal);
+    this.streams.add(running);
+    try {
+      return await running;
+    } finally {
+      this.streams.delete(running);
+      this.touch();
+    }
+  }
+
+  /** Cancels what is under way, gives it a moment to clear up its temporary files, and closes. */
+  async shutDown(): Promise<void> {
+    this.onClosed();
+    this.closing.abort();
+    this.transfers.cancelAll();
+    await Promise.race([
+      Promise.allSettled([...this.streams, this.transfers.finished()]),
+      new Promise((resolve) => { setTimeout(resolve, CLEAN_UP_MS); }),
+    ]);
+    this.close();
+  }
+
   close(): void {
+    this.closing.abort();
     this.transfers.cancelAll();
     this.files.close();
     this.client.end();
@@ -174,6 +201,8 @@ export class Attempt {
       this.fail('The server closed the connection');
     });
     client.on('ready', () => {
+      // Every small request would otherwise wait up to 40 ms for the last answer's receipt.
+      client.setNoDelay(true);
       this.watchNetwork(true);
       client.sftp((error, sftp) => {
         if (this.isOver) return;
@@ -233,6 +262,8 @@ export class Attempt {
     const { accept } = await this.ask({ type: 'hostKey', host: port === 22 ? host : `${host}:${port}`, keyType: type, fingerprint: fingerprint(key) });
     if (accept !== true) throw new UserError('Cancelled');
     await acceptKey(host, port, type, key);
+    // Asked again each time the connection renews its keys.
+    known.push({ type, key: key.toString('base64'), revoked: false });
   }
 
   /** The sign-in methods in order: keys, then a password, then whatever the server asks. */

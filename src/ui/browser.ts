@@ -1,12 +1,13 @@
 /** The connected screen: the project and the server side by side, and what is being copied. */
 
-import type { ConflictChoice, Entry, Transfer } from '../types.js';
+import type { ConflictChoice, Transfer } from '../types.js';
 import { showDialog } from './dialog.js';
 import { formatSize, h, icon, iconButton } from './dom.js';
 import type { IconName } from './dom.js';
 import { RpcError, downloadToDevice } from './host.js';
 import type { HostApi, Rpc } from './host.js';
 import { Pane, isFolder } from './pane.js';
+import type { Selected } from './pane.js';
 import { uploadFiles } from './upload.js';
 
 const POLL_MS = 600;
@@ -26,15 +27,31 @@ export interface BrowserOptions {
   leave: () => void;
 }
 
-/** A transfer in the list: the plugin server's, or an upload this page is doing. */
-type Shown = Transfer & { fromDevice?: AbortController };
+/** A transfer in the list: the plugin server's, or one with this device that the page itself is doing. */
+type Shown = Transfer & { device?: { abort: AbortController; kind: 'upload' | 'download' } };
+
+/** The page's own transfers of one connection, and who shows them. */
+interface DeviceTransfers { list: Shown[]; changed: (() => void) | null; ended: ((shown: Shown) => void) | null }
+
+/**
+ * Kept on the page, not in this module: CloudCLI unmounts the plugin whenever
+ * another of its tabs is shown, and loads the module anew on return, while
+ * uploads and downloads go on.
+ */
+function deviceTransfersOf(connectionId: string): DeviceTransfers {
+  const page = window as unknown as { __sftpDeviceTransfers?: Map<string, DeviceTransfers> };
+  const all = page.__sftpDeviceTransfers ??= new Map();
+  let transfers = all.get(connectionId);
+  if (!transfers) all.set(connectionId, transfers = { list: [], changed: null, ended: null });
+  return transfers;
+}
 
 const isActive = ({ state }: Transfer): boolean => state === 'waiting' || state === 'scanning' || state === 'running';
 
 export function createBrowser({ root, api, rpc, session, remember, toast, reconnect, leave }: BrowserOptions): { element: HTMLElement; destroy: () => void } {
   const { connectionId } = session;
   const project = () => api.context.project?.path ?? '';
-  const deviceUploads: Shown[] = [];
+  const device = deviceTransfersOf(connectionId);
   let serverTransfers: Transfer[] = [];
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let isDestroyed = false;
@@ -65,26 +82,31 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
 
   // ── What the panes can do ──
 
+  /** Asked once for all of them, which it lists. */
   const askConflict = async (names: string[], place: string): Promise<ConflictChoice | null> => {
     const result = await showDialog(root, {
       title: names.length === 1 ? `${names[0]} is already there` : `${names.length} of these are already there`,
       text: [
-        `In ${place}${names.length > 1 ? `: ${names.slice(0, 5).join(', ')}${names.length > 5 ? '…' : ''}` : '.'}`,
+        `In ${place}${names.length > 1 ? `: ${names.slice(0, 12).join(', ')}${names.length > 12 ? ` and ${names.length - 12} more` : ''}` : ''}`,
         'Folders are merged: Replace overwrites files with the same name, Skip keeps the ones that are there.',
       ],
-      actions: [{ id: 'skip', label: 'Skip those' }, { id: 'replace', label: 'Replace', look: 'primary' }],
+      actions: [
+        { id: 'skip', label: names.length === 1 ? 'Skip' : 'Skip those' },
+        { id: 'replace', label: names.length === 1 ? 'Replace' : `Replace all ${names.length}`, look: 'primary' },
+      ],
     });
     return result ? result.action as ConflictChoice : null;
   };
 
-  const copy = (from: Pane, to: Pane, direction: Transfer['direction'], place: string) => (selected: Entry[]) => void attempt(async () => {
+  const copy = (from: Pane, to: Pane, direction: Transfer['direction']) => (selected: Selected[]) => void attempt(async () => {
     if (!project()) throw new Error('Open a project first');
+    if (!to.path) throw new Error('The folder to copy into is not open');
     const input = {
-      root: project(), direction, destination: to.path, sources: selected.map(({ name }) => from.full(name)),
+      root: project(), direction, destination: to.path, sources: selected.map(({ path }) => path),
     };
     let answer = await ask<{ conflicts?: string[] }>('transfer/start', input);
     if (answer.conflicts) {
-      const conflict = await askConflict(answer.conflicts, place);
+      const conflict = await askConflict(answer.conflicts, input.destination);
       if (!conflict) return;
       answer = await ask('transfer/start', { ...input, conflict });
     }
@@ -94,89 +116,111 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
 
   const makeFolder = (pane: () => Pane, side: 'project' | 'server') => async () => {
     const target = pane();
-    if (!target.path) return;
+    const { path } = target;
+    if (!path) return;
     const result = await showDialog(root, {
       title: 'New folder',
       fields: [{ name: 'name', label: 'Name' }],
       actions: [{ id: 'make', label: 'Create', look: 'primary' }],
-      submit: async (_action, { name }) => { await ask('mkdir', { side, root: project(), path: target.path, name }); },
+      submit: async (_action, { name }) => { await ask('mkdir', { side, root: project(), path, name }); },
     });
     if (result) await target.refresh();
   };
 
-  const rename = async ([entry]: Entry[]) => {
+  const rename = async ([entry]: Selected[]) => {
     const result = await showDialog(root, {
       title: `Rename ${entry.name}`,
       fields: [{ name: 'name', label: 'New name', value: entry.name }],
       actions: [{ id: 'rename', label: 'Rename', look: 'primary' }],
-      submit: async (_action, { name }) => { if (name !== entry.name) await ask('rename', { path: serverPane.full(entry.name), name }); },
+      submit: async (_action, { name }) => { if (name !== entry.name) await ask('rename', { path: entry.path, name }); },
     });
     if (result) await serverPane.refresh();
   };
 
-  const remove = async (selected: Entry[]) => {
+  const remove = async (selected: Selected[]) => {
     const folders = selected.some(({ kind }) => kind === 'dir');
-    await showDialog(root, {
+    const result = await showDialog(root, {
       title: selected.length === 1 ? `Delete ${selected[0].name}?` : `Delete ${selected.length} items?`,
-      text: [`From ${session.name}${folders ? ', with everything inside' : ''}. This cannot be undone.`],
+      text: [
+        h('code', {}, selected.slice(0, 8).map(({ path }) => path).join('\n') + (selected.length > 8 ? `\nand ${selected.length - 8} more` : '')),
+        `From ${session.name}${folders ? ', with everything inside' : ''}. This cannot be undone.`,
+      ],
       actions: [{ id: 'delete', label: 'Delete', look: 'danger' }],
-      submit: async () => { await ask('remove', { paths: selected.map(({ name }) => serverPane.full(name)) }); },
+      submit: async () => { await ask('remove', { paths: selected.map(({ path }) => path) }); },
     });
-    // Whatever the answer: a delete that failed halfway has still removed something.
-    await serverPane.refresh();
+    if (result) void poll();
   };
 
-  const download = (selected: Entry[]) => void attempt(async () => {
-    for (const { name } of selected) await downloadToDevice(ask, connectionId, serverPane.full(name));
-    serverPane.clearSelection();
-  });
-
-  const upload = (files: File[]) => {
-    if (files.length === 0 || !serverPane.path) return;
+  /** Lists a transfer this page is about to do, and runs it. */
+  const runOnDevice = (
+    kind: 'upload' | 'download', names: string[], bytesTotal: number, work: (shown: Shown, signal: AbortSignal) => Promise<void>,
+  ) => {
     const abort = new AbortController();
     const shown: Shown = {
-      id: `device-${Math.random().toString(36).slice(2)}`, direction: 'toServer', fromDevice: abort, state: 'running',
-      title: files.length === 1 ? files[0].name : `${files[0].name} and ${files.length - 1} more`,
-      filesTotal: files.length, filesDone: 0, bytesTotal: files.reduce((sum, { size }) => sum + size, 0), bytesDone: 0,
-      skipped: 0, errorCount: 0, errors: [],
+      id: `device-${Math.random().toString(36).slice(2)}`, direction: 'toServer', device: { abort, kind }, state: 'running',
+      title: names.length === 1 ? names[0] : `${names[0]} and ${names.length - 1} more`,
+      filesTotal: names.length, filesDone: 0, bytesTotal, bytesDone: 0, skipped: 0, errorCount: 0, errors: [],
     };
-    const finished = () => files.slice(0, shown.filesDone + shown.skipped + shown.errorCount).reduce((sum, { size }) => sum + size, 0);
-    let choice: ConflictChoice | null = null;
-    deviceUploads.push(shown);
-    drawTransfers();
-    void uploadFiles({
-      connectionId, directory: serverPane.path, files, signal: abort.signal,
-      onProgress: (_file, sent) => {
-        shown.bytesDone = finished() + sent;
-        drawTransfers();
-      },
-      onFileDone: (file, outcome) => {
-        if (outcome === 'done') shown.filesDone += 1;
-        else if (outcome === 'skipped') shown.skipped += 1;
-        else {
-          shown.errorCount += 1;
-          shown.errors.push({ path: file.name, message: outcome.message });
-        }
-        drawTransfers();
-      },
-      // One answer for the rest of them.
-      onExists: async (name) => {
-        choice ??= await askConflict([name], serverPane.path);
-        if (!choice) abort.abort();
-        return choice ?? 'skip';
-      },
-    }).then(() => { shown.state = shown.errorCount > 0 ? 'failed' : 'done'; }, (error: unknown) => {
+    device.list.push(shown);
+    device.changed?.();
+    void work(shown, abort.signal).then(() => { shown.state = shown.errorCount > 0 ? 'failed' : 'done'; }, (error: unknown) => {
       shown.state = abort.signal.aborted ? 'cancelled' : 'failed';
-      if (!abort.signal.aborted) {
-        shown.errorCount += 1;
-        shown.errors.push({ path: shown.title, message: error instanceof Error ? error.message : String(error) });
-      }
+      if (!abort.signal.aborted) addError(shown, shown.title, error);
     }).then(() => {
-      if (isDestroyed) return;
-      drawTransfers();
-      if (!isLost) void serverPane.refresh();
+      device.changed?.();
+      device.ended?.(shown);
     });
   };
+  const addError = (shown: Shown, path: string, error: unknown) => {
+    shown.errorCount += 1;
+    shown.errors.push({ path, message: error instanceof Error ? error.message : String(error) });
+  };
+
+  const download = (selected: Selected[]) => {
+    serverPane.clearSelection();
+    runOnDevice('download', selected.map(({ name }) => name), selected.reduce((sum, { size }) => sum + size, 0), async (shown, signal) => {
+      let before = 0;
+      for (const { name, path, size } of selected) {
+        signal.throwIfAborted();
+        try {
+          await downloadToDevice(ask, connectionId, path, signal, (received) => {
+            shown.bytesDone = before + received;
+            device.changed?.();
+          });
+          shown.filesDone += 1;
+        } catch (error) {
+          signal.throwIfAborted();
+          addError(shown, name, error);
+        }
+        before += size;
+      }
+    });
+  };
+
+  const upload = (files: File[]) => void attempt(async () => {
+    const directory = serverPane.path;
+    if (files.length === 0 || !directory) return;
+    const taken = await ask<string[]>('conflicts', { directory, names: files.map(({ name }) => name) });
+    const conflict = taken.length > 0 ? await askConflict(taken, directory) : 'skip';
+    if (!conflict) return;
+    runOnDevice('upload', files.map(({ name }) => name), files.reduce((sum, { size }) => sum + size, 0), (shown, signal) => {
+      let before = 0;
+      return uploadFiles({
+        connectionId, directory, files, conflict, signal,
+        onProgress: (_file, sent) => {
+          shown.bytesDone = before + sent;
+          device.changed?.();
+        },
+        onFileDone: (file, outcome) => {
+          before += file.size;
+          if (outcome === 'done') shown.filesDone += 1;
+          else if (outcome === 'skipped') shown.skipped += 1;
+          else addError(shown, file.name, outcome.message);
+          device.changed?.();
+        },
+      });
+    });
+  });
 
   const picker = h('input', {
     type: 'file', multiple: true, hidden: true, onchange: () => {
@@ -186,7 +230,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   });
 
   const disconnect = async () => {
-    if (!isLost && [...serverTransfers, ...deviceUploads].some(isActive)) {
+    if (!isLost && [...serverTransfers, ...device.list].some(isActive)) {
       const result = await showDialog(root, {
         title: 'Files are still being copied',
         text: ['Disconnecting cancels that. What has been copied so far stays.'],
@@ -194,6 +238,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
       });
       if (!result) return;
     }
+    for (const shown of device.list) shown.device?.abort.abort();
     void rpc('disconnect', { connectionId }).catch(() => undefined);
     leave();
   };
@@ -206,7 +251,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
     tools: [iconButton('folderPlus', 'New folder in the project', () => void makeFolder(() => projectPane, 'project')())],
     top: project,
     topLabel: () => project().split('/').filter(Boolean).pop() ?? 'Project',
-    actions: [{ icon: 'right', label: 'Copy to server', look: 'primary', run: (selected) => copy(projectPane, serverPane, 'toServer', session.name)(selected) }],
+    actions: [{ icon: 'right', label: 'Copy to server', look: 'primary', run: (selected) => copy(projectPane, serverPane, 'toServer')(selected) }],
   });
   const serverPane: Pane = new Pane({
     title: session.name,
@@ -220,7 +265,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
     onPath: (path) => remember({ ...session, path }),
     onDrop: upload,
     actions: [
-      { icon: 'left', label: 'Copy to project', look: 'primary', run: (selected) => copy(serverPane, projectPane, 'toProject', 'the project')(selected) },
+      { icon: 'left', label: 'Copy to project', look: 'primary', run: (selected) => copy(serverPane, projectPane, 'toProject')(selected) },
       { icon: 'download', label: 'Download', fits: (selected) => selected.every((entry) => !isFolder(entry)), run: download },
       { icon: 'pencil', label: 'Rename', fits: (selected) => selected.length === 1, run: (selected) => void rename(selected) },
       { icon: 'trash', label: 'Delete', look: 'danger', run: (selected) => void remove(selected) },
@@ -241,7 +286,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   const transferPanel = h('section', { class: 'sx-transfers', 'aria-label': 'Transfers', hidden: true },
     h('header', {}, 'Transfers', h('button', {
       type: 'button', onclick: () => {
-        for (let i = deviceUploads.length - 1; i >= 0; i -= 1) if (!isActive(deviceUploads[i])) deviceUploads.splice(i, 1);
+        device.list = device.list.filter(isActive);
         serverTransfers = serverTransfers.filter(isActive);
         drawTransfers();
         void ask('transfers/clear').catch(() => undefined);
@@ -259,13 +304,13 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   const rows = new Map<string, { element: HTMLElement; update: (shown: Shown) => void }>();
 
   const createRow = (first: Shown) => {
-    const name: IconName = first.fromDevice ? 'upload' : first.direction === 'toServer' ? 'right' : 'left';
+    const name: IconName = first.device?.kind ?? (first.direction === 'delete' ? 'trash' : first.direction === 'toServer' ? 'right' : 'left');
     const state = h('span', { class: 'sx-transfer-state' });
     const fill = h('div', {});
     const bar = h('div', { class: 'sx-bar' }, fill);
     const errors = h('ul', { hidden: true });
     const cancel = iconButton('close', `Cancel ${first.title}`, () => {
-      if (first.fromDevice) first.fromDevice.abort();
+      if (first.device) first.device.abort.abort();
       else void attempt(() => ask('transfer/cancel', { id: first.id }));
     });
     const row = h('div', { class: 'sx-transfer' },
@@ -276,7 +321,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
         state.textContent = describe(shown);
         const part = shown.bytesTotal > 0 ? shown.bytesDone / shown.bytesTotal : shown.filesTotal > 0 ? shown.filesDone / shown.filesTotal : 0;
         fill.style.transform = `scaleX(${Math.min(1, part)})`;
-        bar.hidden = !isActive(shown);
+        bar.hidden = !isActive(shown) || shown.direction === 'delete';
         cancel.hidden = !isActive(shown);
         row.classList.toggle('sx-bad', shown.state === 'failed');
         errors.hidden = shown.errors.length === 0;
@@ -288,7 +333,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
   };
 
   const drawTransfers = () => {
-    const all: Shown[] = [...serverTransfers, ...deviceUploads];
+    const all: Shown[] = [...serverTransfers, ...device.list];
     transferPanel.hidden = all.length === 0;
     const ids = new Set(all.map(({ id }) => id));
     for (const [id, row] of rows) {
@@ -318,7 +363,7 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
       if (isDestroyed) return;
       drawTransfers();
       const ended = serverTransfers.filter((transfer) => !isActive(transfer) && (before.has(transfer.id) || !known.has(transfer.id)));
-      if (ended.some(({ direction }) => direction === 'toServer')) void serverPane.refresh();
+      if (ended.some(({ direction }) => direction !== 'toProject')) void serverPane.refresh();
       if (ended.some(({ direction }) => direction === 'toProject') && project()) void projectPane.refresh();
     } catch {
       if (isLost) {
@@ -347,6 +392,8 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
     serverPane.redraw();
   };
   element.addEventListener('sx-hidden', onHidden);
+  device.changed = () => drawTransfers();
+  device.ended = (shown) => { if (!isLost && shown.device?.kind === 'upload') void serverPane.refresh(); };
   openProject();
   void serverPane.open(session.path);
   void poll();
@@ -357,12 +404,18 @@ export function createBrowser({ root, api, rpc, session, remember, toast, reconn
       isDestroyed = true;
       if (pollTimer) clearTimeout(pollTimer);
       stopWatching();
-      for (const { fromDevice } of deviceUploads) fromDevice?.abort();
+      device.changed = null;
+      device.ended = null;
     },
   };
 }
 
 function describe(shown: Transfer): string {
+  if (shown.direction === 'delete') {
+    const count = `${shown.filesDone} ${shown.filesDone === 1 ? 'item' : 'items'}`;
+    const errors = shown.errorCount > 0 ? `, ${shown.errorCount} could not be` : '';
+    return isActive(shown) ? `Deleting, ${count} so far` : `${shown.state === 'cancelled' ? 'Cancelled, ' : ''}${count} deleted${errors}`;
+  }
   const files = shown.filesTotal > 1 ? `${shown.filesDone} of ${shown.filesTotal} files, ` : '';
   const skipped = shown.skipped > 0 ? `, ${shown.skipped} skipped` : '';
   switch (shown.state) {

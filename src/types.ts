@@ -40,7 +40,8 @@ export type ConnectStep =
   | { type: 'passphrase'; key: string; retry: boolean }
   | { type: 'prompts'; title: string; instructions: string; prompts: { prompt: string; echo: boolean }[] };
 
-export type TransferDirection = 'toServer' | 'toProject';
+/** `delete` is a job like the copies: it can take as long, and be cancelled. */
+export type TransferDirection = 'toServer' | 'toProject' | 'delete';
 export type ConflictChoice = 'replace' | 'skip';
 
 export interface Transfer {
@@ -48,6 +49,7 @@ export interface Transfer {
   direction: TransferDirection;
   title: string;
   state: 'waiting' | 'scanning' | 'running' | 'done' | 'failed' | 'cancelled';
+  /** For a delete 0: they are counted as they go. */
   filesTotal: number;
   filesDone: number;
   bytesTotal: number;

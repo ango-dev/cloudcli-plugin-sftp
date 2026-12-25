@@ -5,6 +5,9 @@ export class UserError extends Error {
   }
 }
 
+/** A name is taken, and nobody said to replace what has it. */
+export const alreadyThere = (): UserError => new UserError('Something with that name is already there', 'EXISTS');
+
 const NODE_MESSAGES: Record<string, string> = {
   ENOENT: 'No such file or folder',
   EACCES: 'Permission denied',

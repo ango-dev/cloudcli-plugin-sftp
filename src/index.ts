@@ -63,7 +63,7 @@ export function mount(container: HTMLElement, api: HostApi): void {
     isConnecting = true;
     toast('Connecting…');
     try {
-      const step = await signIn(root, rpc, serverId);
+      const step = await signIn(root, rpc, serverId, () => isGone);
       if (isGone) return;
       root.querySelector('.sx-toast')?.remove();
       if (step) showBrowser({ connectionId: step.connectionId, serverId, name: step.name, path: path ?? step.path });

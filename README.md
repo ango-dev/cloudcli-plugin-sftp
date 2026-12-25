@@ -27,9 +27,13 @@ Saved servers and accepted keys are in `~/.claude-code-ui/plugin-data/sftp/`. Un
 
 ## Good to know
 
-- A file is written under a temporary name (`.sftp-….part`) and renamed when it is complete, so a copy that is cut off never leaves half a file in place of the old one. If the connection drops, that temporary file can stay behind on the server.
-- A replaced file keeps its permissions. Where the plugin may not create files, or the old file belongs to someone else, the old file is written directly instead.
+- **Nothing is replaced without asking.** If a name is taken you choose Replace or Skip. A file that turns up at the destination while a copy is running is left alone, unless you chose Replace.
+- A file is written under a temporary name (`.sftp-….part`) and put in place when it is complete, so a copy that is cancelled or cut off leaves the old file as it was. If the connection drops, that temporary file can stay behind on the server.
+- The exception is a folder where the plugin may change files but not create them. There the old file is written directly, and a copy that is cut off leaves it incomplete; the transfer says so.
+- A replaced file keeps its permissions and, where the server allows it, its owner.
 - Copying a folder onto one with the same name merges them; nothing is deleted at the destination.
+- A download to your device passes through the browser's memory. For very large files, copying to the project is the safer way.
+- Uploads and downloads of your device need the CloudCLI page to stay open; you can look at its other tabs meanwhile.
 - Links to files are copied as files. Links to folders inside a copied folder are skipped.
 - Downloads into the project never follow a link out of it.
 

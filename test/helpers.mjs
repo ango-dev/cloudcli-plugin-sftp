@@ -60,7 +60,7 @@ export function makeKey(file, passphrase = '', type = 'ed25519') {
 }
 
 /** A real OpenSSH server for this user, taking the key made at `<home>/.ssh/id_ed25519`. */
-export async function startSshd(t, folder, home, passphrase = '') {
+export async function startSshd(t, folder, home, passphrase = '', extra = []) {
   const port = await freePort();
   const hostKey = path.join(folder, 'host_key');
   makeKey(hostKey);
@@ -71,7 +71,7 @@ export async function startSshd(t, folder, home, passphrase = '') {
   fs.writeFileSync(config, [
     `Port ${port}`, 'ListenAddress 127.0.0.1', `HostKey ${hostKey}`, `AuthorizedKeysFile ${clientKey}.pub`, 'StrictModes no',
     'PermitRootLogin yes', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'UsePAM no', 'PidFile none',
-    'Subsystem sftp internal-sftp', '',
+    'Subsystem sftp internal-sftp', ...extra, '',
   ].join('\n'));
   if (process.getuid?.() === 0) fs.mkdirSync('/run/sshd', { recursive: true });
   const child = spawn(SSHD, ['-D', '-e', '-f', config], { stdio: ['ignore', 'ignore', 'pipe'] });

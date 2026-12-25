@@ -32,37 +32,44 @@ export function closeDialogs(): void {
   for (const close of [...open]) close();
 }
 
-/** Resolves with the action chosen, or null when the dialog is dismissed. */
+/** Resolves with the action chosen, or null when the dialog is dismissed (or the tab is gone already). */
 export function showDialog(root: HTMLElement, options: DialogOptions): Promise<DialogResult | null> {
+  if (!root.isConnected) return Promise.resolve(null);
   return new Promise((resolve) => {
     const before = document.activeElement as HTMLElement | null;
     const inputs = (options.fields ?? []).map((field) => h('input', {
       name: field.name, type: field.type ?? 'text', value: field.value ?? '', placeholder: field.placeholder ?? '',
-      autocomplete: field.autocomplete ?? 'off', autocapitalize: 'off', spellcheck: false, 'autocorrect': 'off',
+      autocomplete: field.autocomplete ?? 'off', autocapitalize: 'off', spellcheck: 'false', autocorrect: 'off',
       ...(field.type === 'number' ? { inputMode: 'numeric' } : {}),
     }));
     const error = h('p', { class: 'sx-error', role: 'alert', hidden: true });
     const finish = (result: DialogResult | null) => {
-      open.delete(dismiss);
+      open.delete(close);
       overlay.remove();
       document.removeEventListener('keydown', onKey, true);
       before?.focus?.({ preventScroll: true });
       resolve(result);
     };
-    const dismiss = () => finish(null);
+    let isSubmitting = false;
+    /** What was confirmed is under way, so it is too late for the user to take it back here. */
+    const dismiss = () => { if (!isSubmitting) finish(null); };
+    const close = () => finish(null);
     const choose = async (action: string) => {
       const values = Object.fromEntries(inputs.map((input) => [input.name, input.value]));
       if (options.submit) {
-        buttons.forEach((button) => { button.disabled = true; });
+        isSubmitting = true;
+        allButtons.forEach((button) => { button.disabled = true; });
         try {
           await options.submit(action, values);
         } catch (failure) {
           error.textContent = failure instanceof Error ? failure.message : String(failure);
           error.hidden = false;
-          buttons.forEach((button) => { button.disabled = false; });
+          isSubmitting = false;
+          allButtons.forEach((button) => { button.disabled = false; });
           return;
         }
       }
+      isSubmitting = false;
       finish({ action, values });
     };
     const main = options.actions[options.actions.length - 1];
@@ -71,9 +78,10 @@ export function showDialog(root: HTMLElement, options: DialogOptions): Promise<D
       class: `sx-button ${look ? `sx-${look}` : ''}`,
       onclick: id === main.id ? undefined : () => void choose(id),
     }, label));
+    const allButtons = [h('button', { type: 'button', class: 'sx-button', onclick: dismiss }, 'Cancel'), ...buttons];
     const titleId = `sx-title-${Math.random().toString(36).slice(2)}`;
     const form = h('form', {
-      class: 'sx-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId,
+      class: 'sx-dialog', role: 'dialog', tabIndex: -1, 'aria-modal': 'true', 'aria-labelledby': titleId,
       onsubmit: (event: Event) => {
         event.preventDefault();
         void choose(main.id);
@@ -84,10 +92,16 @@ export function showDialog(root: HTMLElement, options: DialogOptions): Promise<D
     ...(options.fields ?? []).map((field, index) => h('label', { class: 'sx-field' },
       h('span', {}, field.label), inputs[index], field.hint ? h('small', {}, field.hint) : null)),
     error,
-    h('div', { class: 'sx-actions' }, h('button', { type: 'button', class: 'sx-button', onclick: dismiss }, 'Cancel'), ...buttons));
+    h('div', { class: 'sx-actions' }, ...allButtons));
+    // A click, not the press before it: closing on the press lets the rest of
+    // the tap land on whatever is underneath.
+    let pressedOutside = false;
     const overlay = h('div', {
       class: 'sx-overlay',
-      onpointerdown: (event: Event) => { if (event.target === overlay && inputs.every((input) => !input.value)) dismiss(); },
+      onpointerdown: (event: Event) => { pressedOutside = event.target === overlay; },
+      onclick: (event: Event) => {
+        if (pressedOutside && event.target === overlay && inputs.every((input) => !input.value)) dismiss();
+      },
     }, form);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -103,9 +117,11 @@ export function showDialog(root: HTMLElement, options: DialogOptions): Promise<D
       }
     };
     document.addEventListener('keydown', onKey, true);
-    open.add(dismiss);
+    open.add(close);
     root.append(overlay);
-    (inputs[0] ?? buttons[buttons.length - 1])?.focus({ preventScroll: true });
+    // Without fields, no button: a dialog can open while the user is typing
+    // elsewhere, and that Enter must not answer it.
+    (inputs[0] ?? form).focus({ preventScroll: true });
     inputs[0]?.select();
   });
 }

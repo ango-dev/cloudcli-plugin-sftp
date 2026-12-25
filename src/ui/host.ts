@@ -41,38 +41,57 @@ const authToken = (): string => {
   }
 };
 
-const withToken = (path: string): string => {
+export const uploadSocketUrl = (): string => {
   const token = authToken();
-  return token ? `${path}?token=${encodeURIComponent(token)}` : path;
+  return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/plugin-ws/sftp${token ? `?token=${encodeURIComponent(token)}` : ''}`;
 };
 
-export const uploadSocketUrl = (): string => (
-  `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${withToken('/plugin-ws/sftp')}`
-);
+/** Handed to the browser in pieces this large, which it can keep out of the page's memory. */
+const PIECE_BYTES = 16 * 1024 * 1024;
 
-/** Above this a download goes to the browser as a link, so that it is not held in memory. */
-const MAX_BLOB_BYTES = 50 * 1024 * 1024;
-
-function clickLink(href: string, name: string): void {
+/**
+ * Saves a server file on the user's device. It is fetched here rather than
+ * opened as a link, which would need CloudCLI's login token in its address and
+ * so in the browser's download history.
+ */
+export async function downloadToDevice(
+  rpc: Rpc, connectionId: string, path: string, signal: AbortSignal, onProgress: (received: number) => void,
+): Promise<void> {
+  const { ticket, name } = await rpc<{ ticket: string; name: string }>('download/ticket', { connectionId, path });
+  const response = await fetch(`/api/plugins/sftp/rpc/download/${ticket}`, { headers: { Authorization: `Bearer ${authToken()}` }, signal });
+  if (!response.ok || !response.body) {
+    const failure = await response.json().catch(() => null) as { message?: string } | null;
+    throw new Error(failure?.message ?? 'The download failed');
+  }
+  const type = 'application/octet-stream';
+  const pieces: Blob[] = [];
+  let chunks: BlobPart[] = [];
+  let waiting = 0;
+  let received = 0;
+  const reader = response.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (value) {
+      chunks.push(value as BlobPart);
+      waiting += value.length;
+      received += value.length;
+      onProgress(received);
+    }
+    if (waiting >= PIECE_BYTES || (done && waiting > 0)) {
+      pieces.push(new Blob(chunks, { type }));
+      chunks = [];
+      waiting = 0;
+    }
+    if (done) break;
+  }
+  const size = Number(response.headers.get('content-length'));
+  if (size && received !== size) throw new Error('The download was cut off');
+  const url = URL.createObjectURL(new Blob(pieces, { type }));
   const link = document.createElement('a');
-  link.href = href;
+  link.href = url;
   link.download = name;
   document.body.append(link);
   link.click();
   link.remove();
-}
-
-/** Saves a server file on the user's device. */
-export async function downloadToDevice(rpc: Rpc, connectionId: string, path: string): Promise<void> {
-  const { ticket, size, name } = await rpc<{ ticket: string; size: number; name: string }>('download/ticket', { connectionId, path });
-  const address = `/api/plugins/sftp/rpc/download/${ticket}`;
-  if (size > MAX_BLOB_BYTES) {
-    clickLink(withToken(address), name);
-    return;
-  }
-  const response = await fetch(address, { headers: { Authorization: `Bearer ${authToken()}` } });
-  if (!response.ok) throw new Error('The download failed');
-  const url = URL.createObjectURL(new Blob([await response.blob()], { type: 'application/octet-stream' }));
-  clickLink(url, name);
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
